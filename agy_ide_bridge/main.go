@@ -28,6 +28,7 @@ import (
 	"gemini-server/pkg/codex"
 	"gemini-server/pkg/config"
 	"gemini-server/pkg/dsh"
+	"gemini-server/pkg/freebuff"
 	"gemini-server/pkg/handlers"
 	"gemini-server/pkg/hub"
 	"gemini-server/pkg/localllm"
@@ -68,6 +69,9 @@ Flags:
   --no-opencode             Disable OpenCode (no /api/opencode endpoints, never runs the opencode CLI)
   --no-codex                Disable Codex (no /api/codex endpoints, never runs the codex CLI)
   --no-dsh                  Disable DeepSeek Harness (no /api/dsh endpoints, never runs dsh)
+  --no-freebuff             Disable Freebuff (no /api/freebuff endpoints, never starts its runtime)
+  --freebuff-host <dir>     The freebuff_host runtime directory (default: beside this binary)
+  --freebuff-node <bin>     Node.js (or Bun) that runs the Freebuff runtime (default: node, then bun)
   -d, --dir <path>          Custom workspace directory
   -h, --help                Show help documentation`)
 }
@@ -168,6 +172,9 @@ func main() {
 	var noCodex bool
 	var customDshBin string
 	var noDsh bool
+	var customFreebuffHost string
+	var customFreebuffNode string
+	var noFreebuff bool
 	var forceStart bool
 	var skipHub bool
 	var cliToken string
@@ -240,6 +247,22 @@ func main() {
 			}
 		case arg == "--no-dsh":
 			noDsh = true
+		case strings.HasPrefix(arg, "--freebuff-host="):
+			customFreebuffHost = strings.TrimPrefix(arg, "--freebuff-host=")
+		case arg == "--freebuff-host":
+			if i+1 < len(os.Args) {
+				customFreebuffHost = os.Args[i+1]
+				i++
+			}
+		case strings.HasPrefix(arg, "--freebuff-node="):
+			customFreebuffNode = strings.TrimPrefix(arg, "--freebuff-node=")
+		case arg == "--freebuff-node":
+			if i+1 < len(os.Args) {
+				customFreebuffNode = os.Args[i+1]
+				i++
+			}
+		case arg == "--no-freebuff":
+			noFreebuff = true
 		case strings.HasPrefix(arg, "--port="):
 			cfg.Port = strings.TrimPrefix(arg, "--port=")
 		case arg == "-p" || arg == "--port":
@@ -384,7 +407,7 @@ func main() {
 	if runLogFile != nil {
 		h.RunLogPath = runLogFile.Path
 	}
-	for name, off := range map[string]bool{"antigravity": skipHub, "claude": noClaude, "opencode": noOpenCode, "codex": noCodex, "dsh": noDsh} {
+	for name, off := range map[string]bool{"antigravity": skipHub, "claude": noClaude, "opencode": noOpenCode, "codex": noCodex, "dsh": noDsh, "freebuff": noFreebuff} {
 		if off {
 			h.AgentsOff = append(h.AgentsOff, name)
 		}
@@ -443,6 +466,13 @@ func main() {
 		dshMgr = dsh.NewManager(cfg.HomeDir, cfg.WorkspaceDir, customDshBin)
 		mux.Handle("/api/dsh/", dshMgr)
 	}
+
+	// Freebuff: the official @codebuff/sdk agent runtime, run by Node in the Linux environment. The bridge supervises the
+	// process and relays its structured JSON / SSE protocol; off with --no-freebuff
+	freebuffMgr := freebuff.NewManager(cfg.HomeDir, cfg.WorkspaceDir, customFreebuffHost)
+	freebuffMgr.NodeBin = customFreebuffNode
+	freebuffMgr.Disabled = noFreebuff
+	mux.Handle("/api/freebuff/", freebuffMgr)
 
 	// What every Claude / OpenCode / Codex / DeepSeek Harness chat waits for and how its turns end, sent to the app over /ws as it
 	// changes (its notifications, in-app banner and floating pet), and answers given outside the chat
@@ -883,6 +913,7 @@ func main() {
 	if dshMgr != nil {
 		dshMgr.StopAll()
 	}
+	freebuffMgr.Stop()
 	agyWeb.Close()
 	if hubMgr != nil {
 		hubMgr.Stop()

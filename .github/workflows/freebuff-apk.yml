@@ -1,0 +1,131 @@
+name: Build APK
+
+# Every push and pull request builds an installable debug APK; a v* tag also
+# attaches it to a GitHub Release so it can be downloaded without signing in to
+# the Actions tab.
+on:
+  push:
+    branches:
+      - master
+      - main
+      - integration/freebuff
+    tags:
+      - 'v*'
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: apk-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  # Fast checks that do not need the Android toolchain. They guard the two
+  # pieces this fork adds: the Freebuff runtime host and the bridge supervisor.
+  test:
+    name: Runtime host and bridge tests
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: agy_ide_bridge/go.mod
+
+      # syncBridgeVersion normally copies this in; `go test` and `go build`
+      # embed it, so a standalone checkout needs the copy too.
+      - name: Provide version.json to the bridge
+        run: cp version.json agy_ide_bridge/pkg/buildinfo/version.json
+
+      - name: Bridge tests
+        working-directory: agy_ide_bridge
+        run: |
+          go vet ./pkg/freebuff/
+          go test ./pkg/freebuff/
+          go build -o /tmp/antigem-bridge .
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Runtime host tests
+        working-directory: freebuff_host
+        run: |
+          npm ci
+          npm test
+
+  apk:
+    name: Debug APK
+    needs: test
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          # termux-am is an app dependency (its am.apk is packaged per variant)
+          submodules: true
+
+      # Matches .github/workflows/release.yml in the upstream project.
+      - name: Set up Java 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '21'
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: agy_ide_bridge/go.mod
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Accept Android SDK licenses
+        run: yes | "${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
+
+      # The app compiles against API 37.1 and needs build-tools 36; let the SDK
+      # manager install them if the runner image does not have them yet.
+      - name: Install SDK packages
+        run: |
+          yes | "${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager" \
+            "platforms;android-37.1" "build-tools;36.0.0" > /dev/null || true
+
+      - name: Build the debug APK
+        run: |
+          chmod +x gradlew
+          ./gradlew :app:assembleDebug --no-daemon --stacktrace
+
+      - name: Collect the APK
+        run: |
+          set -euo pipefail
+          APK=$(find app/build/outputs/apk/debug -name '*.apk' | head -n 1)
+          if [ -z "$APK" ]; then
+            echo "No APK was produced" >&2
+            exit 1
+          fi
+          mkdir -p dist
+          VERSION=$(python3 -c "import json;print(json.load(open('version.json'))['version_name'])")
+          cp "$APK" "dist/AntiGem-Freebuff-${VERSION}-debug.apk"
+          ls -l dist
+
+      # Installable artifact on every run: Actions -> this run -> Artifacts.
+      - name: Upload the APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: antigem-freebuff-debug-apk
+          path: dist/*.apk
+          if-no-files-found: error
+          retention-days: 30
+
+      # A tag also publishes it, so a plain download link exists.
+      - name: Attach the APK to the release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist/*.apk
+          fail_on_unmatched_files: true

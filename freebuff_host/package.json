@@ -1,0 +1,22 @@
+{
+  "name": "antigem-freebuff-host",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Structured runtime host that embeds the official @codebuff/sdk (Freebuff/Codebuff agent runtime) for AntiGem's Go bridge.",
+  "license": "GPL-3.0-or-later",
+  "type": "module",
+  "main": "src/index.mjs",
+  "bin": {
+    "antigem-freebuff-host": "src/index.mjs"
+  },
+  "engines": {
+    "node": ">=22.0.0"
+  },
+  "scripts": {
+    "start": "node src/index.mjs",
+    "test": "node --test test/server.test.mjs"
+  },
+  "dependencies": {
+    "@codebuff/sdk": "^0.10.7"
+  }
+}

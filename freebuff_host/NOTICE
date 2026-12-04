@@ -1,0 +1,17 @@
+antigem-freebuff-host
+Part of AntiGem (GPL-3.0-or-later).
+
+This product includes software developed for the Codebuff project:
+  Codebuff / Freebuff — https://github.com/CodebuffAI/freebuff
+  Copyright 2025 Codebuff
+  Licensed under the Apache License, Version 2.0.
+
+The runtime host consumes the published package @codebuff/sdk (Apache-2.0) without
+modifying it. Changes made here are limited to the host layer: an HTTP + Server-Sent
+Events transport, per-request API-key handling, approval gating for terminal commands,
+workspace confinement, and persistence of the SDK's RunState per conversation.
+
+Codebuff
+Copyright 2025 Codebuff
+
+This product includes software developed for the Codebuff project.

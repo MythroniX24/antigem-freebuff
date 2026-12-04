@@ -1,0 +1,315 @@
+/**
+ * The runtime host's HTTP surface. Plain JSON plus Server-Sent Events, no
+ * terminal text anywhere: the Go bridge reverse-proxies these routes to the
+ * app, which renders the structured events itself.
+ *
+ * Routes (all require `x-antigem-token` except /health):
+ *   GET  /health
+ *   POST /v1/account/verify       {apiKey} -> {email,id}
+ *   POST /v1/models               {apiKey} -> {source,models,refreshAt}
+ *   POST /v1/runs                 {sessionId,prompt,agent,model,cwd,apiKey} -> SSE
+ *   POST /v1/runs/:id/cancel
+ *   POST /v1/approvals/:id        {decision:"allow"|"deny"}
+ *   GET  /v1/sessions
+ *   DELETE /v1/sessions/:id
+ */
+import http from 'node:http'
+import { timingSafeEqual } from 'node:crypto'
+
+import { fetchCatalog, verifyAccount } from './catalog.mjs'
+import { AuthError, HostError, RequestError } from './errors.mjs'
+import { Approvals } from './approvals.mjs'
+import { SessionStore } from './sessions.mjs'
+import { resolveWorkspace } from './workspace.mjs'
+
+export const HOST_VERSION = '0.1.0'
+
+/**
+ * @param {object} options
+ * @param {string} options.token required `x-antigem-token`
+ * @param {string} options.apiBase Freebuff backend base URL
+ * @param {string[]} options.workspaceRoots absolute project roots the agent may run in
+ * @param {string} options.stateDir where session RunStates live
+ * @param {string} [options.defaultAgent]
+ * @param {(req: any) => Promise<object>} [options.runner] test seam: the real SDK runner by default
+ * @param {number} [options.maxBodyBytes]
+ */
+export function createServer(options) {
+  const {
+    token,
+    apiBase,
+    workspaceRoots,
+    stateDir,
+    defaultAgent = 'codebuff/base@0.0.16',
+    maxBodyBytes = 4 * 1024 * 1024,
+  } = options
+  if (!token) throw new Error('A host token is required')
+
+  const sessions = new SessionStore(stateDir)
+  const approvals = new Approvals()
+  /** @type {Map<string, {controller: AbortController, approvals: Approvals}>} */
+  const activeRuns = new Map()
+  /** @type {(() => Promise<object>)|null} */
+  let pendingRunner = options.runner ?? null
+
+  const server = http.createServer((req, res) => {
+    handle(req, res).catch((error) => {
+      if (res.headersSent) {
+        res.end()
+        return
+      }
+      sendError(res, error)
+    })
+  })
+
+  /** @param {http.IncomingMessage} req @param {http.ServerResponse} res */
+  async function handle(req, res) {
+    const url = new URL(req.url ?? '/', 'http://127.0.0.1')
+    const route = url.pathname
+
+    if (route === '/health' && req.method === 'GET') {
+      return sendJson(res, 200, {
+        ok: true,
+        version: HOST_VERSION,
+        runs: activeRuns.size,
+      })
+    }
+
+    if (!authorized(req, token)) {
+      return sendJson(res, 401, { error: 'Unauthorized.', code: 'unauthorized' })
+    }
+
+    if (route === '/v1/account/verify' && req.method === 'POST') {
+      const body = await readJson(req, maxBodyBytes)
+      const account = await verifyAccount(apiBase, requireKey(body))
+      return sendJson(res, 200, account)
+    }
+
+    if (route === '/v1/models' && req.method === 'POST') {
+      const body = await readJson(req, maxBodyBytes)
+      const catalog = await fetchCatalog(apiBase, requireKey(body))
+      return sendJson(res, 200, {
+        ...catalog,
+        // Handles are accepted on a run only when the backend speaks the
+        // catalog protocol (a plain OpenAI-compatible list has no handles).
+        supportsModelSelection: catalog.source === 'catalog',
+      })
+    }
+
+    if (route === '/v1/runs' && req.method === 'POST') {
+      const body = await readJson(req, maxBodyBytes)
+      return streamRun(req, res, body)
+    }
+
+    const cancelMatch = route.match(/^\/v1\/runs\/([^/]+)\/cancel$/)
+    if (cancelMatch && req.method === 'POST') {
+      const run = activeRuns.get(cancelMatch[1])
+      if (!run) return sendJson(res, 404, { error: 'No such run.', code: 'no_run' })
+      run.approvals.denyAll()
+      run.controller.abort()
+      return sendJson(res, 200, { cancelled: true })
+    }
+
+    const approvalMatch = route.match(/^\/v1\/approvals\/([^/]+)$/)
+    if (approvalMatch && req.method === 'POST') {
+      const body = await readJson(req, maxBodyBytes)
+      const decision = body?.decision === 'allow' ? 'allow' : 'deny'
+      for (const run of activeRuns.values()) {
+        if (run.approvals.settle(approvalMatch[1], decision)) {
+          return sendJson(res, 200, { decision })
+        }
+      }
+      return sendJson(res, 404, { error: 'No such approval.', code: 'no_approval' })
+    }
+
+    if (route === '/v1/sessions' && req.method === 'GET') {
+      return sendJson(res, 200, { sessions: await sessions.list() })
+    }
+
+    const sessionMatch = route.match(/^\/v1\/sessions\/([^/]+)$/)
+    if (sessionMatch && req.method === 'DELETE') {
+      await sessions.delete(decodeURIComponent(sessionMatch[1]))
+      return sendJson(res, 200, { deleted: true })
+    }
+
+    return sendJson(res, 404, { error: 'Not found.', code: 'not_found' })
+  }
+
+  /**
+   * @param {http.IncomingMessage} req
+   * @param {http.ServerResponse} res
+   * @param {any} body
+   */
+  async function streamRun(req, res, body) {
+    const apiKey = requireKey(body)
+    const sessionId = typeof body?.sessionId === 'string' ? body.sessionId : ''
+    if (!sessionId) throw new RequestError('A sessionId is required.')
+    const prompt = typeof body?.prompt === 'string' ? body.prompt.trim() : ''
+    if (!prompt) throw new RequestError('A prompt is required.')
+    if (activeRuns.has(sessionId)) {
+      throw new RequestError('This conversation already has a run in progress.')
+    }
+    // No folder named: the bridge's default project folder. Still confined.
+    const cwd = resolveWorkspace(body?.cwd || workspaceRoots[0], workspaceRoots)
+    const model = typeof body?.model === 'string' && body.model ? body.model : undefined
+    const agent = typeof body?.agent === 'string' && body.agent ? body.agent : defaultAgent
+
+    const previousRun = await sessions.load(sessionId)
+    const controller = new AbortController()
+    const runApprovals = new Approvals()
+    runApprovals.setRequestHandler((id, title, detail) => {
+      writeEvent(res, 'approval_request', { id, title, detail })
+    })
+    activeRuns.set(sessionId, { controller, approvals: runApprovals })
+
+    res.writeHead(200, {
+      'content-type': 'text/event-stream; charset=utf-8',
+      'cache-control': 'no-store',
+      connection: 'keep-alive',
+      'x-accel-buffering': 'no',
+    })
+    writeEvent(res, 'run_started', { sessionId, agent, model: model ?? null, cwd })
+
+    /** @type {any} */
+    let finalState = null
+    try {
+      const runner = options.runner ?? ((/** @type {any} */ r) => runWithSdkLazy(r))
+      finalState = await runner({
+        apiKey,
+        cwd,
+        prompt,
+        agent,
+        model,
+        previousRun,
+        signal: controller.signal,
+        emit: (event) => writeEvent(res, 'agent_event', event),
+        approve: async (title, detail) => {
+          const decision = await runApprovals.request(title, detail)
+          writeEvent(res, 'approval_result', { title, decision })
+          return decision
+        },
+      })
+      // A cancelled turn keeps the previous state: the half-finished run must
+      // not become the conversation's history.
+      if (!controller.signal.aborted && finalState && typeof finalState === 'object') {
+        await sessions.save(sessionId, finalState)
+        writeEvent(res, 'run_state', { state: finalState })
+      }
+      writeEvent(res, 'run_finished', {
+        cancelled: controller.signal.aborted,
+        output: summarizeOutput(finalState),
+      })
+    } catch (error) {
+      if (controller.signal.aborted) {
+        writeEvent(res, 'run_finished', { cancelled: true, output: null })
+      } else {
+        writeEvent(res, 'run_error', {
+          message: error instanceof Error ? error.message : String(error),
+          code: error instanceof HostError ? error.code : 'run_failed',
+        })
+      }
+    } finally {
+      runApprovals.denyAll()
+      activeRuns.delete(sessionId)
+      res.end()
+    }
+  }
+
+  server.on('close', () => {
+    for (const run of activeRuns.values()) {
+      run.approvals.denyAll()
+      run.controller.abort()
+    }
+  })
+
+  return server
+}
+
+/** The SDK is loaded lazily so `--help` and the tests need no native setup. */
+async function runWithSdkLazy(req) {
+  const { runWithSdk } = await import('./runner.mjs')
+  return runWithSdk(req)
+}
+
+function summarizeOutput(state) {
+  const output = state?.output
+  if (typeof output === 'string') return output
+  if (output && typeof output === 'object') {
+    if (typeof output.message === 'string') return output.message
+    if (typeof output.text === 'string') return output.text
+  }
+  return null
+}
+
+/** @param {http.ServerResponse} res */
+function writeEvent(res, event, data) {
+  res.write(`event: ${event}\ndata: ${JSON.stringify(data ?? null)}\n\n`)
+}
+
+function sendJson(res, status, payload) {
+  const body = JSON.stringify(payload)
+  res.writeHead(status, {
+    'content-type': 'application/json; charset=utf-8',
+    'cache-control': 'no-store',
+    'content-length': Buffer.byteLength(body),
+  })
+  res.end(body)
+}
+
+function sendError(res, error) {
+  if (error instanceof HostError) {
+    sendJson(res, error.status, { error: error.message, code: error.code })
+    return
+  }
+  if (error instanceof AuthError) {
+    sendJson(res, error.status, { error: error.message, code: error.code })
+    return
+  }
+  const message = error instanceof Error ? error.message : String(error)
+  sendJson(res, 500, { error: message, code: 'internal' })
+}
+
+function authorized(req, token) {
+  const given = req.headers['x-antigem-token']
+  if (typeof given !== 'string') return false
+  const a = Buffer.from(given)
+  const b = Buffer.from(token)
+  return a.length === b.length && timingSafeEqual(a, b)
+}
+
+/** @param {any} body */
+function requireKey(body) {
+  const key = body?.apiKey ?? body?.api_key
+  if (typeof key !== 'string' || key.trim() === '') {
+    throw new AuthError('Paste the API key from your Freebuff account.', 'missing_key')
+  }
+  return key.trim()
+}
+
+/** @param {http.IncomingMessage} req */
+function readJson(req, limit) {
+  return new Promise((resolve, reject) => {
+    /** @type {Buffer[]} */
+    const chunks = []
+    let size = 0
+    req.on('data', (chunk) => {
+      size += chunk.length
+      if (size > limit) {
+        reject(new RequestError('Request body too large.'))
+        req.destroy()
+        return
+      }
+      chunks.push(chunk)
+    })
+    req.on('end', () => {
+      const raw = Buffer.concat(chunks).toString('utf8')
+      if (!raw.trim()) return resolve({})
+      try {
+        resolve(JSON.parse(raw))
+      } catch {
+        reject(new RequestError('Malformed JSON body.'))
+      }
+    })
+    req.on('error', reject)
+  })
+}
