@@ -38,6 +38,7 @@ object JarvisDriver {
         if (onScreen(id) && vm.currentConversation.value?.agent == agent && vm.isCurrentChatActivelyRunning.value) return true
         return when (agent) {
             AgentKind.LOCAL -> vm.localBackend.isStreaming.value && onScreen(id)
+            AgentKind.FREEBUFF -> vm.freebuffBackend.isCurrentChatActivelyRunning.value && onScreen(id)
             AgentKind.DSH -> dsh[id]?.isCurrentChatActivelyRunning?.value == true ||
                 vm.dshBackend.conversations.value.any { it.id == id && it.isRunning }
             AgentKind.CLAUDE -> claude[id]?.isCurrentChatActivelyRunning?.value == true ||
@@ -58,6 +59,7 @@ object JarvisDriver {
         if (!JarvisController.isAttached || onScreen(id)) return
         when (agentOf(id)) {
             AgentKind.LOCAL -> Unit
+            AgentKind.FREEBUFF -> Unit
             AgentKind.DSH -> dsh.getOrPut(id) { newDsh().also { it.selectConversation(id) } }
             AgentKind.CLAUDE -> claude.getOrPut(id) { newClaude().also { it.selectConversation(id) } }
             AgentKind.OPENCODE -> openCode.getOrPut(id) { newOpenCode().also { it.selectConversation(id) } }
@@ -114,6 +116,7 @@ object JarvisDriver {
         val screenFree = onScreen(id) && vm.currentConversation.value?.agent == agent && vm.attachments.value.isEmpty()
         when (agent) {
             AgentKind.LOCAL -> if (screenFree) vm.localBackend.sendMessage(text) else error("Open the on-device chat first: it only runs while it is on screen.")
+            AgentKind.FREEBUFF -> if (screenFree) vm.freebuffBackend.sendMessage(text) else error("Open the Freebuff chat first: its turns run on the server, one at a time.")
             AgentKind.DSH -> if (screenFree) vm.dshBackend.sendMessage(text) else {
                 val fresh = !dsh.containsKey(id)
                 val b = dsh.getOrPut(id) { newDsh().also { it.selectConversation(id) } }
@@ -150,6 +153,7 @@ object JarvisDriver {
     suspend fun stop(id: String) {
         when (agentOf(id)) {
             AgentKind.LOCAL -> if (onScreen(id)) vm.localBackend.stopStreaming()
+            AgentKind.FREEBUFF -> if (onScreen(id)) vm.freebuffBackend.stopStreaming()
             AgentKind.DSH -> (dsh[id] ?: vm.dshBackend).interrupt(id)
             AgentKind.CLAUDE -> {
                 if (onScreen(id) && vm.currentConversation.value?.agent == AgentKind.CLAUDE) vm.claudeBackend.stopStreaming()
@@ -169,6 +173,7 @@ object JarvisDriver {
     /** The chat's messages as they are live (Claude, OpenCode); null when only the server has them (Antigravity). */
     fun liveMessages(id: String): List<ChatMessage>? = when (agentOf(id)) {
         AgentKind.LOCAL -> if (onScreen(id) && vm.currentConversation.value?.agent == AgentKind.LOCAL) vm.localBackend.messages.value else null
+        AgentKind.FREEBUFF -> if (onScreen(id) && vm.currentConversation.value?.agent == AgentKind.FREEBUFF) vm.freebuffBackend.messages.value else null
         AgentKind.DSH -> if (onScreen(id) && vm.currentConversation.value?.agent == AgentKind.DSH) vm.dshBackend.messages.value else dsh[id]?.messages?.value
         AgentKind.CLAUDE -> if (onScreen(id) && vm.currentConversation.value?.agent == AgentKind.CLAUDE) vm.claudeBackend.messages.value else claude[id]?.messages?.value
         AgentKind.OPENCODE -> if (onScreen(id) && vm.currentConversation.value?.agent == AgentKind.OPENCODE) vm.openCodeBackend.messages.value else openCode[id]?.messages?.value

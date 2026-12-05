@@ -876,6 +876,7 @@ fun ChatHistoryDrawer(
                                 ai.antigem.domain.model.AgentKind.CODEX -> L.common.codex
                                 ai.antigem.domain.model.AgentKind.LOCAL -> L.common.onDevice
                                 ai.antigem.domain.model.AgentKind.DSH -> L.common.deepseekHarness
+                                ai.antigem.domain.model.AgentKind.FREEBUFF -> "Freebuff"
                             }
                             add(agent to label)
                         }

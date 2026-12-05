@@ -144,6 +144,7 @@ enum class SettingsSection(private val titleText: () -> String, private val subt
     DSH({ L.common.deepseekHarness }, { L.settings.dialog.installProvidersAndKeysMcpServers }),
     /** One DeepSeek Harness page (which one: the dialog's dshPage). */
     DSH_PAGE({ L.common.deepseekHarness }, { L.settings.dialog.installProvidersAndKeysMcpServers }),
+    FREEBUFF({ "Freebuff" }, { "Your Freebuff account key, its models and the runtime" }),
     AGENTS({ L.settings.dialog.agents }, { L.settings.dialog.runAntigravityClaudeCodeOpencodeCodex }),
     GLOBAL_CONTEXT({ L.settings.dialog.globalContext }, { L.settings.dialog.whatEveryChatIsToldAbout }),
     AGENT_MEMORY({ L.settings.dialog.agentMemoryHistory }, { L.settings.dialog.memoriesEveryAgentKeepsAcrossChats }),
@@ -206,7 +207,7 @@ enum class SettingsSection(private val titleText: () -> String, private val subt
         X11_DESKTOP -> if (chrootRunsPhone()) MAIN else TERMUX_SUPPORT
         REA_GROUPS -> REA
         UBUNTU_CHROOT -> SERVERS
-        GLOBAL_CONTEXT, AGENT_MEMORY, EGM -> AGENTS
+        GLOBAL_CONTEXT, AGENT_MEMORY, EGM, FREEBUFF -> AGENTS
         AGENT_HISTORY -> AGENT_MEMORY
         CHANGELOG -> ABOUT
         LANGUAGE_TEXTS -> LANGUAGE
@@ -908,6 +909,9 @@ fun SettingsDialog(
                             onOpenReaGroups = { currentSection = SettingsSection.REA_GROUPS }
                         )
                     }
+                    SettingsSection.FREEBUFF -> if (freebuff != null) {
+                        ai.antigem.ui.freebuff.FreebuffSettingsScreen(freebuff)
+                    }
                     SettingsSection.DSH -> if (dsh != null) {
                         ai.antigem.ui.dsh.DshSettingsGroup(dsh, cardBg) { page ->
                             dshPage = page
@@ -1035,6 +1039,7 @@ private fun MainSettingsMenu(
     openCode: ai.antigem.data.agent.opencode.OpenCodeChatBackend? = null,
     codex: ai.antigem.data.agent.codex.CodexChatBackend? = null,
     dsh: ai.antigem.data.agent.dsh.DshChatBackend? = null,
+    freebuff: ai.antigem.data.agent.freebuff.FreebuffChatBackend? = null,
     enabledAgents: Set<ai.antigem.domain.model.AgentKind> = setOf(ai.antigem.domain.model.AgentKind.AGY),
     onNavigate: (SettingsSection) -> Unit
 ) {
@@ -1047,6 +1052,8 @@ private fun MainSettingsMenu(
     val codexState = codex?.state?.collectAsState()?.value
     val dshOn = ai.antigem.domain.model.AgentKind.DSH in enabledAgents
     val dshState = dsh?.state?.collectAsState()?.value
+    val freebuffOn = ai.antigem.domain.model.AgentKind.FREEBUFF in enabledAgents
+    val freebuffConnected = freebuff?.prefs?.connected?.collectAsState()?.value == true
     val c = ai.antigem.theme.AppColors
     val appContext = LocalContext.current
     // read again whenever the main page comes back (it leaves the composition while a page is open)
@@ -1152,6 +1159,7 @@ private fun MainSettingsMenu(
                                 ai.antigem.domain.model.AgentKind.CODEX -> L.common.codex
                                 ai.antigem.domain.model.AgentKind.LOCAL -> L.common.onDevice
                                 ai.antigem.domain.model.AgentKind.DSH -> L.common.deepseekHarness
+                                ai.antigem.domain.model.AgentKind.FREEBUFF -> "Freebuff"
                             }
                         }
                     claudeOn -> L.common.claudeCode
@@ -1169,6 +1177,8 @@ private fun MainSettingsMenu(
                     if (codexState == ai.antigem.data.agent.codex.CodexState.READY) QuotaGreen else c.warning) else null,
                 if (dsh != null && dshOn) row(SettingsSection.DSH, Icons.Outlined.Terminal, ai.antigem.ui.components.DshAccent, dshState?.label,
                     if (dshState == ai.antigem.data.agent.dsh.DshState.READY) QuotaGreen else c.warning) else null,
+                if (freebuff != null && freebuffOn) row(SettingsSection.FREEBUFF, Icons.Outlined.AutoAwesome, ai.antigem.ui.components.FreebuffAccent,
+                    if (freebuffConnected) "Connected" else "Not connected", if (freebuffConnected) QuotaGreen else c.warning) else null,
                 if (localOn) row(SettingsSection.LOCAL, Icons.Outlined.Memory, ai.antigem.ui.components.LocalAccent) else null,
                 row(SettingsSection.JARVIS, Icons.Outlined.RecordVoiceOver, c.accentTeal, if (jarvisOn) L.common.on else L.common.off,
                     if (jarvisOn) QuotaGreen else null)

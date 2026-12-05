@@ -90,6 +90,10 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     val dshPrefs = ai.antigem.data.agent.dsh.DshPreferences(application)
     val dshBackend = ai.antigem.data.agent.dsh.DshChatBackend(application, viewModelScope, store, dshPrefs)
 
+    /** Freebuff: the bridge's Node runtime, one turn at a time, on the account key kept in [freebuffPrefs]. */
+    val freebuffPrefs = ai.antigem.data.agent.freebuff.FreebuffPreferences.get(application)
+    val freebuffBackend = ai.antigem.data.agent.freebuff.FreebuffChatBackend(application, viewModelScope, store, freebuffPrefs)
+
     /** Agent of the conversation on screen; chat actions go to that agent's backend. */
     val activeAgent: StateFlow<AgentKind> = store.currentConversation
         .map { it?.agent ?: AgentKind.AGY }
@@ -108,6 +112,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     private val isCodexActive get() = store.currentConversation.value?.agent == AgentKind.CODEX
     private val isLocalActive get() = store.currentConversation.value?.agent == AgentKind.LOCAL
     private val isDshActive get() = store.currentConversation.value?.agent == AgentKind.DSH
+    private val isFreebuffActive get() = store.currentConversation.value?.agent == AgentKind.FREEBUFF
 
     /** Agent used for new chats, picked on the empty chat screen (remembered). */
     val newChatAgent: StateFlow<AgentKind> = claudePrefs.newChatAgent
@@ -127,6 +132,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     private val isCodexEnabled get() = AgentKind.CODEX in enabledAgents.value
     private val isLocalEnabled get() = AgentKind.LOCAL in enabledAgents.value
     private val isDshEnabled get() = AgentKind.DSH in enabledAgents.value
+    private val isFreebuffEnabled get() = AgentKind.FREEBUFF in enabledAgents.value
 
     /**
      * Applies an agent selection: saves it, starts / stops Claude Code in the app, leaves a chat of a disabled
@@ -148,6 +154,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         if (AgentKind.CODEX in agents) codexBackend.start() else codexBackend.stop()
         if (AgentKind.LOCAL in agents) localBackend.start() else localBackend.stop()
         if (AgentKind.DSH in agents) dshBackend.start() else dshBackend.stop()
+        if (AgentKind.FREEBUFF in agents) freebuffBackend.start() else freebuffBackend.stop()
         val cur = store.currentConversation.value
         if (cur == null || cur.agent !in agents) startNewChat()
         if (firstChoice) {
@@ -180,14 +187,21 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     private val noQuotas = MutableStateFlow<List<ModelQuota>>(emptyList())
     private val alwaysFalse = MutableStateFlow(false)
 
-    private fun <T> byAgent(agy: StateFlow<T>, claude: StateFlow<T>, openCode: StateFlow<T>, codex: StateFlow<T>, local: StateFlow<T>, dsh: StateFlow<T>): StateFlow<T> =
-        combine(store.currentConversation, combine(combine(agy, claude, openCode, codex, local) { a, c, o, x, l -> listOf(a, c, o, x, l) }, dsh) { list, d -> list + d }) { conv, v ->
+    private fun <T> byAgent(agy: StateFlow<T>, claude: StateFlow<T>, openCode: StateFlow<T>, codex: StateFlow<T>, local: StateFlow<T>, dsh: StateFlow<T>, freebuff: StateFlow<T>): StateFlow<T> =
+        combine(
+            store.currentConversation,
+            combine(
+                combine(combine(agy, claude, openCode, codex, local) { a, c, o, x, l -> listOf(a, c, o, x, l) }, dsh) { list, d -> list + d },
+                freebuff
+            ) { list, f -> list + f }
+        ) { conv, v ->
             when (conv?.agent) {
                 AgentKind.CLAUDE -> v[1]
                 AgentKind.OPENCODE -> v[2]
                 AgentKind.CODEX -> v[3]
                 AgentKind.LOCAL -> v[4]
                 AgentKind.DSH -> v[5]
+                AgentKind.FREEBUFF -> v[6]
                 else -> v[0]
             }
         }.stateIn(viewModelScope, SharingStarted.Eagerly, agy.value)
@@ -237,12 +251,12 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     val isConversationsLoading = agyBackend.isConversationsLoading
     val artifacts = agyBackend.artifacts
     val pendingApprovals = agyBackend.pendingApprovals
-    val isStreaming = byAgent(agyBackend.isStreaming, claudeBackend.isStreaming, openCodeBackend.isStreaming, codexBackend.isStreaming, localBackend.isStreaming, dshBackend.isStreaming)
-    val availableModels = byAgent(agyBackend.availableModels, claudeBackend.availableModels, openCodeBackend.availableModels, codexBackend.availableModels, localBackend.availableModels, dshBackend.availableModels)
+    val isStreaming = byAgent(agyBackend.isStreaming, claudeBackend.isStreaming, openCodeBackend.isStreaming, codexBackend.isStreaming, localBackend.isStreaming, dshBackend.isStreaming, freebuffBackend.isStreaming)
+    val availableModels = byAgent(agyBackend.availableModels, claudeBackend.availableModels, openCodeBackend.availableModels, codexBackend.availableModels, localBackend.availableModels, dshBackend.availableModels, freebuffBackend.availableModels)
     val enabledModelIds = agyBackend.enabledModelIds
-    val enabledModels = byAgent(agyBackend.enabledModels, claudeBackend.availableModels, openCodeBackend.availableModels, codexBackend.availableModels, localBackend.availableModels, dshBackend.availableModels)
-    val isRefreshingModels = byAgent(agyBackend.isRefreshingModels, claudeBackend.isRefreshingModels, openCodeBackend.isRefreshingModels, codexBackend.isRefreshingModels, localBackend.isRefreshingModels, dshBackend.isRefreshingModels)
-    val selectedModelId = byAgent(agyBackend.selectedModelId, claudeBackend.selectedModelId, openCodeBackend.selectedModelId, codexBackend.selectedModelId, localBackend.selectedModelId, dshBackend.selectedModelId)
+    val enabledModels = byAgent(agyBackend.enabledModels, claudeBackend.availableModels, openCodeBackend.availableModels, codexBackend.availableModels, localBackend.availableModels, dshBackend.availableModels, freebuffBackend.availableModels)
+    val isRefreshingModels = byAgent(agyBackend.isRefreshingModels, claudeBackend.isRefreshingModels, openCodeBackend.isRefreshingModels, codexBackend.isRefreshingModels, localBackend.isRefreshingModels, dshBackend.isRefreshingModels, freebuffBackend.isRefreshingModels)
+    val selectedModelId = byAgent(agyBackend.selectedModelId, claudeBackend.selectedModelId, openCodeBackend.selectedModelId, codexBackend.selectedModelId, localBackend.selectedModelId, dshBackend.selectedModelId, freebuffBackend.selectedModelId)
     val preferredModelName = agyBackend.preferredModelName
     /**
      * Claude's plan limits as the model pill's quota: the 5-hour limit, or the weekly one (the user's choice in the
@@ -287,9 +301,9 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
             )
         )
     }.stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
-    val quotas = byAgent(agyBackend.quotas, claudeQuotas, noQuotas, codexQuotas, noQuotas, noQuotas)
+    val quotas = byAgent(agyBackend.quotas, claudeQuotas, noQuotas, codexQuotas, noQuotas, noQuotas, freebuffBackend.quotas)
     val quotaSummary = agyBackend.quotaSummary
-    val isLoadingConversation = byAgent(agyBackend.isLoadingConversation, claudeBackend.isLoadingConversation, openCodeBackend.isLoadingConversation, codexBackend.isLoadingConversation, localBackend.isLoadingConversation, dshBackend.isLoadingConversation)
+    val isLoadingConversation = byAgent(agyBackend.isLoadingConversation, claudeBackend.isLoadingConversation, openCodeBackend.isLoadingConversation, codexBackend.isLoadingConversation, localBackend.isLoadingConversation, dshBackend.isLoadingConversation, freebuffBackend.isLoadingConversation)
     fun setModelEnabled(modelId: String, isEnabled: Boolean) = agyBackend.setModelEnabled(modelId, isEnabled)
     fun enableAllModels() = agyBackend.enableAllModels()
     val bridgeStatusMessage = agyBackend.bridgeStatusMessage
@@ -380,8 +394,8 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         }
     }.combine(voiceCallActive) { reasons, call -> if (call) listOf(L.chat.viewModel.aVoiceCallWithAntigravityIs) + reasons else reasons }
         .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
-    val isCurrentChatActivelyRunning = byAgent(agyBackend.isCurrentChatActivelyRunning, claudeBackend.isCurrentChatActivelyRunning, openCodeBackend.isCurrentChatActivelyRunning, codexBackend.isCurrentChatActivelyRunning, localBackend.isStreaming, dshBackend.isCurrentChatActivelyRunning)
-    val isCurrentChatBackgroundActive = byAgent(agyBackend.isCurrentChatBackgroundActive, alwaysFalse, alwaysFalse, alwaysFalse, alwaysFalse, alwaysFalse)
+    val isCurrentChatActivelyRunning = byAgent(agyBackend.isCurrentChatActivelyRunning, claudeBackend.isCurrentChatActivelyRunning, openCodeBackend.isCurrentChatActivelyRunning, codexBackend.isCurrentChatActivelyRunning, localBackend.isStreaming, dshBackend.isCurrentChatActivelyRunning, freebuffBackend.isCurrentChatActivelyRunning)
+    val isCurrentChatBackgroundActive = byAgent(agyBackend.isCurrentChatBackgroundActive, alwaysFalse, alwaysFalse, alwaysFalse, alwaysFalse, alwaysFalse, alwaysFalse)
     val connectionState = agyBackend.connectionState
     fun refreshActiveInstances() = agyBackend.refreshActiveInstances()
     fun terminateInstance(conversationId: String) = agyBackend.terminateInstance(conversationId)
@@ -393,6 +407,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         if (isCodexEnabled) codexBackend.retryConnections()
         if (isLocalEnabled) localBackend.retryConnections()
         if (isDshEnabled) dshBackend.retryConnections()
+        if (isFreebuffEnabled) freebuffBackend.retryConnections()
     }
     fun onAppForegrounded() {
         agyBackend.onAppForegrounded()
@@ -408,6 +423,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         if (isCodexEnabled) codexBackend.onAppForegrounded()
         if (isLocalEnabled) localBackend.onAppForegrounded()
         if (isDshEnabled) dshBackend.onAppForegrounded()
+        if (isFreebuffEnabled) freebuffBackend.onAppForegrounded()
     }
     fun onProjectChanged(projectPath: String) = agyBackend.onProjectChanged(projectPath)
     fun onUserStartedTyping() {
@@ -462,7 +478,17 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                 openCodeBackend.detach()
                 codexBackend.detach()
                 localBackend.detach()
+                freebuffBackend.detach()
                 dshBackend.startNewChat()
+            }
+            AgentKind.FREEBUFF -> {
+                agyBackend.detach()
+                claudeBackend.detach()
+                openCodeBackend.detach()
+                codexBackend.detach()
+                localBackend.detach()
+                dshBackend.detach()
+                freebuffBackend.startNewChat()
             }
             AgentKind.AGY -> {
                 claudeBackend.detach()
@@ -516,7 +542,17 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                 openCodeBackend.detach()
                 codexBackend.detach()
                 localBackend.detach()
+                freebuffBackend.detach()
                 dshBackend.selectConversation(id)
+            }
+            AgentKind.FREEBUFF -> {
+                agyBackend.detach()
+                claudeBackend.detach()
+                openCodeBackend.detach()
+                codexBackend.detach()
+                localBackend.detach()
+                dshBackend.detach()
+                freebuffBackend.selectConversation(id)
             }
             AgentKind.AGY -> {
                 claudeBackend.detach()
@@ -553,6 +589,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                 AgentKind.CODEX -> codexBackend.conversations
                 AgentKind.LOCAL -> localBackend.conversations
                 AgentKind.DSH -> dshBackend.conversations
+                AgentKind.FREEBUFF -> freebuffBackend.conversations
             }
             withTimeoutOrNull(if (agent == AgentKind.AGY) 20_000L else 8_000L) { list.first { it.isNotEmpty() } }
             if (currentConversation.value?.id != id) selectConversation(id, agent)
@@ -634,6 +671,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
             AgentKind.CODEX -> codexBackend.deleteConversation(id)
             AgentKind.LOCAL -> localBackend.deleteConversation(id)
             AgentKind.DSH -> dshBackend.deleteConversation(id)
+            AgentKind.FREEBUFF -> freebuffBackend.deleteConversation(id)
             AgentKind.AGY -> agyBackend.deleteConversation(id)
         }
         // files the app copied for this chat go with it (never the user's own files picked in Files)
@@ -684,6 +722,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         isCodexActive -> codexBackend.selectModel(modelId)
         isLocalActive -> localBackend.selectModel(modelId)
         isDshActive -> dshBackend.selectModel(modelId)
+        isFreebuffActive -> freebuffBackend.selectModel(modelId)
         else -> agyBackend.selectModel(modelId)
     }
     /**
@@ -770,6 +809,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         isCodexActive -> codexBackend.sendMessage(prompt)
         isLocalActive -> localBackend.sendMessage(prompt)
         isDshActive -> dshBackend.sendMessage(prompt)
+        isFreebuffActive -> freebuffBackend.sendMessage(prompt)
         else -> agyBackend.sendMessage(prompt)
     }
 
@@ -970,6 +1010,9 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     /** Sidebar export / share of a DeepSeek Harness chat that is not open. */
     suspend fun loadDshMessages(conversationId: String): List<ChatMessage> = dshBackend.loadMessages(conversationId)
 
+    /** Sidebar export / share of a Freebuff chat that is not open. */
+    suspend fun loadFreebuffMessages(conversationId: String): List<ChatMessage> = freebuffBackend.loadMessages(conversationId)
+
     /** Sidebar export / share of a Local chat that is not open. */
     suspend fun loadLocalMessages(conversationId: String): List<ChatMessage> = localBackend.loadMessages(conversationId)
 
@@ -980,6 +1023,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
             AgentKind.CODEX -> codexBackend.renameConversation(id, title)
             AgentKind.LOCAL -> localBackend.renameConversation(id, title)
             AgentKind.DSH -> dshBackend.renameConversation(id, title)
+            AgentKind.FREEBUFF -> freebuffBackend.renameConversation(id, title)
             AgentKind.AGY -> agyBackend.renameConversation(id, title)
         }
     }
@@ -992,6 +1036,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
             AgentKind.CODEX -> codexBackend.setArchived(id, archived)
             AgentKind.LOCAL -> localBackend.setArchived(id, archived)
             AgentKind.DSH -> dshBackend.setArchived(id, archived)
+            AgentKind.FREEBUFF -> freebuffBackend.setArchived(id, archived)
             AgentKind.AGY -> agyBackend.setArchived(id, archived)
         }
     }
@@ -1006,17 +1051,20 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         isCodexActive -> codexBackend.stopStreaming()
         isLocalActive -> localBackend.stopStreaming()
         isDshActive -> dshBackend.stopStreaming()
+        isFreebuffActive -> freebuffBackend.stopStreaming()
         else -> agyBackend.stopStreaming()
     }
 
     /** Messages sent while the agent was working, waiting to be delivered (queued-messages card). */
-    val queuedMessages = byAgent(agyBackend.queuedMessages, claudeBackend.queuedMessages, noQueued, codexBackend.queuedMessages, noQueued, dshBackend.queuedMessages)
-    fun sendQueuedNow(id: String) { if (isDshActive) dshBackend.sendQueuedNow(id) else if (isCodexActive) codexBackend.sendQueuedNow(id) else if (isClaudeActive) claudeBackend.sendQueuedNow(id) else if (!isOpenCodeActive && !isLocalActive) agyBackend.sendQueuedNow(id) }
-    fun deleteQueued(id: String) { if (isDshActive) dshBackend.deleteQueued(id) else if (isCodexActive) codexBackend.deleteQueued(id) else if (!isClaudeActive && !isOpenCodeActive && !isLocalActive) agyBackend.deleteQueued(id) }
+    val queuedMessages = byAgent(agyBackend.queuedMessages, claudeBackend.queuedMessages, noQueued, codexBackend.queuedMessages, noQueued, dshBackend.queuedMessages, freebuffBackend.queuedMessages)
+    fun sendQueuedNow(id: String) { if (isDshActive) dshBackend.sendQueuedNow(id) else if (isCodexActive) codexBackend.sendQueuedNow(id) else if (isClaudeActive) claudeBackend.sendQueuedNow(id) else if (!isOpenCodeActive && !isLocalActive && !isFreebuffActive) agyBackend.sendQueuedNow(id) }
+    fun deleteQueued(id: String) { if (isDshActive) dshBackend.deleteQueued(id) else if (isCodexActive) codexBackend.deleteQueued(id) else if (!isClaudeActive && !isOpenCodeActive && !isLocalActive && !isFreebuffActive) agyBackend.deleteQueued(id) }
     fun applyQuotaSummary(summary: ai.antigem.domain.model.QuotaSummaryResponse) = agyBackend.applyQuotaSummary(summary)
     fun refreshQuotas(force: Boolean = true, showToastFeedback: Boolean = false) {
         if (isLocalActive) {
             localBackend.refreshModels()
+        } else if (isFreebuffActive) {
+            viewModelScope.launch { freebuffBackend.refreshModels() }
         } else if (isDshActive) {
             dshBackend.refreshModels()
         } else if (isCodexActive) {
@@ -1107,12 +1155,13 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
 
     private val _conversations = store.conversations
     /** Every conversation of the enabled agents, Jarvis' own chats included. */
-    val allConversations: StateFlow<List<Conversation>> = combine(_conversations, claudeBackend.conversations, openCodeBackend.conversations, combine(codexBackend.conversations, localBackend.conversations, dshBackend.conversations) { x, l, d -> Triple(x, l, d) }, enabledAgents) { agy, claude, openCode, codexLocalDsh, enabled ->
-        val (codex, local, dsh) = codexLocalDsh
+    val allConversations: StateFlow<List<Conversation>> = combine(_conversations, claudeBackend.conversations, openCodeBackend.conversations, combine(codexBackend.conversations, localBackend.conversations, dshBackend.conversations, freebuffBackend.conversations) { x, l, d, f -> listOf(x, l, d, f) }, enabledAgents) { agy, claude, openCode, codexLocalDshFreebuff, enabled ->
+        val (codex, local, dsh, freebuff) = codexLocalDshFreebuff
         // a disabled agent's chats stay on disk but are not listed
         ((if (AgentKind.AGY in enabled) agy else emptyList()) + (if (AgentKind.CLAUDE in enabled) claude else emptyList()) +
             (if (AgentKind.OPENCODE in enabled) openCode else emptyList()) + (if (AgentKind.CODEX in enabled) codex else emptyList()) +
-            (if (AgentKind.LOCAL in enabled) local else emptyList()) + (if (AgentKind.DSH in enabled) dsh else emptyList()))
+            (if (AgentKind.LOCAL in enabled) local else emptyList()) + (if (AgentKind.DSH in enabled) dsh else emptyList()) +
+            (if (AgentKind.FREEBUFF in enabled) freebuff else emptyList()))
             .sortedByDescending { it.updatedAt }
             // one row per id: the sidebar keys its rows by id and Compose crashes on a repeated key (the newest copy stays)
             .distinctBy { it.id }
@@ -1176,7 +1225,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     /** Antigravity's chat state (shared store); Claude Code keeps its own, see [messages]. */
     private val _messages = store.messages
     /** Messages of the chat on screen, from the agent that owns it. */
-    val messages: StateFlow<List<ChatMessage>> = byAgent(_messages, claudeBackend.messages, openCodeBackend.messages, codexBackend.messages, localBackend.messages, dshBackend.messages)
+    val messages: StateFlow<List<ChatMessage>> = byAgent(_messages, claudeBackend.messages, openCodeBackend.messages, codexBackend.messages, localBackend.messages, dshBackend.messages, freebuffBackend.messages)
 
     // ==================== PROJECT CHECKPOINTS ====================
 
@@ -1186,6 +1235,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         AgentKind.CODEX -> codexBackend
         AgentKind.LOCAL -> localBackend
         AgentKind.DSH -> dshBackend
+        AgentKind.FREEBUFF -> freebuffBackend
         else -> agyBackend
     }
 
@@ -1936,7 +1986,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private val _conversationError = store.conversationError
-    val conversationError: StateFlow<String?> = byAgent(_conversationError, claudeBackend.conversationError, openCodeBackend.conversationError, codexBackend.conversationError, localBackend.conversationError, dshBackend.conversationError)
+    val conversationError: StateFlow<String?> = byAgent(_conversationError, claudeBackend.conversationError, openCodeBackend.conversationError, codexBackend.conversationError, localBackend.conversationError, dshBackend.conversationError, freebuffBackend.conversationError)
 
 
     private val _conversationDrafts = mutableMapOf<String, androidx.compose.ui.text.input.TextFieldValue>()
@@ -1988,6 +2038,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                     AgentKind.OPENCODE -> openCodeBackend.refreshSlashCommands()
                     AgentKind.LOCAL -> {}
                     AgentKind.DSH -> dshBackend.refreshSkills()
+                    AgentKind.FREEBUFF -> freebuffBackend.refreshSkills()
                 }
             }
         }

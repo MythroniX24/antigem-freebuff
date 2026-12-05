@@ -58,14 +58,35 @@ Everything below is a real gap, not a TODO dressed up as done.
   same host runs under Bun (`--freebuff-node bun`), which is what Freebuff's CLI targets.
 - **Bun was not tested here** (not installed in the sandbox); Node 24 ran the host.
 
-## Suggested next steps, in order
+## What the app wiring does and does not cover
 
-1. On a machine with ≥8 GB free, apply the pending backend + `AgentKind.FREEBUFF` sweep and
-   compile `:app:compileDebugKotlin`; fix the exhaustive `when` sites the compiler reports.
-2. Add the settings screen and the model picker row; wire the approval card to
-   `pendingApprovals` / `answerApproval`.
-3. Build the Termux bundle: install Node 22 in the environment, `npm ci` inside `freebuff_host`,
-   and extract it into the app's files directory; pass `--freebuff-host` from
-   `LocalServerManager`.
-4. Test on a device with a real Freebuff key: connect, catalog, one multi-agent task, approval,
-   cancel, restart-restore.
+Done in the app (compiled by CI, see the `Build APK` workflow):
+
+- `AgentKind.FREEBUFF` exists, so the agent appears in the first-launch picker, the new-chat agent
+  picker, the chat history drawer's agent filter and the settings agent list.
+- Its chats open on the normal chat surface, with their own message, model and streaming state
+  (`ChatViewModel.byAgent` is seven-way now), so typing, Stop, rename, delete, archive, fork and
+  export go to the Freebuff backend instead of Antigravity's.
+- Settings → Freebuff connects a key (verified with Freebuff before it is sealed in the Android
+  Keystore), shows the runtime's state, reloads the model catalog, lists the models and signs out.
+- A pending tool approval shows as an Allow/Deny dialog in the chat; the turn is cancelled by Stop.
+- The bridge is started with `--no-freebuff` while the agent is off.
+
+Still missing, and honest about it:
+
+- **No device run.** Nothing here has been executed on a phone: the Kotlin compiles, and only the
+  Node host and the Go supervisor have tests. The account, catalog and run paths are unproven
+  against the real service (the unauthenticated probes answered 404).
+- **The Node runtime is not bundled.** `freebuff_host` is in the repo but is not extracted into the
+  app's files directory / installed with Node on the device yet, so on a phone the runtime reports
+  "not installed" until that packaging step exists. The `--freebuff-host` flag is wired, the
+  bundle is not.
+- **No slash commands, skills, MCP or reasoning-effort controls** for this agent: `/` commands are
+  empty for Freebuff chats, `AgentSkillsClient` maps it to a route the host does not serve, and
+  Jarvis refuses to drive it ("Jarvis can't run tasks in a Freebuff chat yet").
+- **No dedicated chat UI**: it borrows the generic surface, so there is no Freebuff-specific status
+  card, usage meter, subagent tree or tool-approval list beyond the dialog above.
+- **New strings are English only** (the Freebuff settings page, agent labels); the app's other
+  languages fall back to them.
+- Approvals are answered one at a time, first-in-first-out; the host still denies unanswered
+  approvals after five minutes.

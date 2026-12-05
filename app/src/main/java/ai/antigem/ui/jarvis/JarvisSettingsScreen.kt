@@ -159,6 +159,7 @@ fun JarvisSettingsSectionPage(page: JarvisSettingsPage, cardBg: Color, cardBorde
         AgentKind.CODEX -> L.common.codex
         AgentKind.LOCAL -> L.common.onDevice
         AgentKind.DSH -> L.common.deepseekHarness
+        AgentKind.FREEBUFF -> "Freebuff"
         null -> L.jarvis.settings.theAgent
     }
 

@@ -584,6 +584,7 @@ object JarvisController {
         AgentKind.CODEX -> "Codex"
         AgentKind.LOCAL -> "On-device"
         AgentKind.DSH -> "DeepSeek Harness"
+        AgentKind.FREEBUFF -> "Freebuff"
         null -> L.jarvis.controller.theAgent
     }
 
@@ -1595,6 +1596,7 @@ object JarvisController {
                 AgentKind.CODEX -> sendCodex(prompt)
                 AgentKind.DSH -> sendDsh(prompt)
                 // (not offered as Jarvis' agent)
+                AgentKind.FREEBUFF -> sendAgy(prompt)
                 AgentKind.LOCAL -> sendAgy(prompt)
             }
         } catch (e: Exception) {
@@ -1826,6 +1828,7 @@ object JarvisController {
         AgentKind.OPENCODE -> Result.failure(IllegalArgumentException(
             "OpenCode chats have no effort setting in the app. Pick the model with model / jarvis_set_model."))
         AgentKind.LOCAL -> Result.failure(IllegalArgumentException("On-device chats have no effort setting."))
+        AgentKind.FREEBUFF -> Result.failure(IllegalArgumentException("Freebuff chats have no effort setting in the app."))
         AgentKind.DSH -> {
             val b = vm.dshBackend
             val levels = b.effortsOf(modelId ?: b.selectedModelId.value)
@@ -1964,6 +1967,7 @@ object JarvisController {
                 AgentKind.CODEX -> vm.codexBackend.loadMessages(id)
                 AgentKind.LOCAL -> vm.localBackend.loadMessages(id)
                 AgentKind.DSH -> vm.dshBackend.loadMessages(id)
+                AgentKind.FREEBUFF -> vm.loadFreebuffMessages(id)
                 AgentKind.AGY -> {
                     val steps = hub.getCascadeTrajectorySteps(id).getOrNull().orEmpty()
                     ai.antigem.domain.chat.TrajectoryEngine().ingestStepsDirect(steps, id)

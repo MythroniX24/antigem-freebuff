@@ -92,6 +92,11 @@ private val AGENT_OPTIONS get() = listOf(
         L.agents.setupUi.deepseeksCodingAgentAnyProviderOr
     ),
     AgentOption(
+        AgentKind.FREEBUFF,
+        "Freebuff",
+        "Freebuff's coding agent, with your own Freebuff account key"
+    ),
+    AgentOption(
         AgentKind.LOCAL,
         L.common.onDevice,
         L.agents.setupUi.chatWithAModelThatRuns
@@ -103,13 +108,20 @@ private class Unavailable(val label: String, val detail: String)
 
 @Composable
 private fun unavailable(agent: AgentKind): Unavailable? {
-    if (agent != AgentKind.DSH) return null
+    if (agent != AgentKind.DSH && agent != AgentKind.FREEBUFF) return null
     val context = androidx.compose.ui.platform.LocalContext.current
-    // DeepSeek Harness runs on Termux's Node.js on arm64 phones only (see docs/dsh: chroot and x86_64 are later phases)
+    // DSH and Freebuff both run on the runtime's Node.js on arm64 phones only (docs/dsh: chroot and x86_64 are later phases)
     val chroot = remember { ai.antigem.BuildConfig.HAS_CHROOT && ai.antigem.data.preferences.AuthPreferences(context).isChrootModeSync() }
+    val freebuff = agent == AgentKind.FREEBUFF
     return when {
-        ai.antigem.BuildConfig.TARGET_ABI == "x86_64" -> Unavailable(L.agents.setupUi.notAvailableOnThisDevice, L.agents.setupUi.dshNotOnX86)
-        chroot -> Unavailable(L.agents.setupUi.notAvailableInChroot, L.agents.setupUi.dshNotInChroot)
+        ai.antigem.BuildConfig.TARGET_ABI == "x86_64" -> Unavailable(
+            L.agents.setupUi.notAvailableOnThisDevice,
+            if (freebuff) "Freebuff needs the server's Node.js runtime, which only runs on arm64 phones in this build." else L.agents.setupUi.dshNotOnX86
+        )
+        chroot -> Unavailable(
+            L.agents.setupUi.notAvailableInChroot,
+            if (freebuff) "Freebuff needs the server's Node.js runtime, which does not run inside the Ubuntu chroot in this build." else L.agents.setupUi.dshNotInChroot
+        )
         else -> null
     }
 }

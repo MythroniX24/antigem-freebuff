@@ -61,6 +61,19 @@ class FreebuffChatBackend(
     override val isStreaming: StateFlow<Boolean> = _isStreaming.asStateFlow()
     private val _isLoadingConversation = MutableStateFlow(false)
     override val isLoadingConversation: StateFlow<Boolean> = _isLoadingConversation.asStateFlow()
+
+    // --- the shapes the chat screen's per-agent plumbing reads (Freebuff has no quotas or queued messages) ---
+
+    /** The models on offer (same list as [availableModels]; the model sheet reads this name for some agents). */
+    val enabledModels: StateFlow<List<AiModel>> = _availableModels.asStateFlow()
+    private val _quotas = MutableStateFlow<List<ai.antigem.domain.model.ModelQuota>>(emptyList())
+    val quotas: StateFlow<List<ai.antigem.domain.model.ModelQuota>> = _quotas.asStateFlow()
+    /** Freebuff runs one turn per chat: the chat counts as running while its turn streams. */
+    val isCurrentChatActivelyRunning: StateFlow<Boolean> = _isStreaming.asStateFlow()
+    private val _isBackgroundActive = MutableStateFlow(false)
+    val isCurrentChatBackgroundActive: StateFlow<Boolean> = _isBackgroundActive.asStateFlow()
+    private val _queuedMessages = MutableStateFlow<List<ai.antigem.domain.model.QueuedMessage>>(emptyList())
+    val queuedMessages: StateFlow<List<ai.antigem.domain.model.QueuedMessage>> = _queuedMessages.asStateFlow()
     private val _conversationError = MutableStateFlow<String?>(null)
     override val conversationError: StateFlow<String?> = _conversationError.asStateFlow()
 
@@ -100,6 +113,15 @@ class FreebuffChatBackend(
         turnJob = null
         _isStreaming.value = false
     }
+
+    /** Nothing to detach: a turn is one HTTP stream, held by [turnJob] alone. */
+    fun detach() = Unit
+
+    /** Nothing to warm up: the runtime starts with the server, and a run starts it if needed. */
+    fun warmUp() = Unit
+
+    /** Skills and slash commands are the runtime's own: nothing to refresh on this side. */
+    fun refreshSkills() = Unit
 
     suspend fun refreshRuntime() {
         _runtime.value = runCatching { client.status() }.getOrNull()
@@ -381,6 +403,24 @@ class FreebuffChatBackend(
         _pendingApprovals.value = emptyList()
         store.messages.value = store.messages.value.map { if (it.isStreaming) it.copy(isStreaming = false) else it }
         backendScope.launch { client.cancel(sessionId) }
+    }
+
+    /** Sidebar: the stored transcript of a chat that is not open. */
+    suspend fun loadMessages(id: String): List<ChatMessage> = chats.messages(id)
+
+    fun renameConversation(id: String, title: String) {
+        val conversation = _conversations.value.firstOrNull { it.id == id } ?: return
+        val renamed = conversation.copy(title = title, updatedAt = System.currentTimeMillis())
+        _conversations.value = _conversations.value.map { if (it.id == id) renamed else it }
+        if (store.currentConversation.value?.id == id) store.currentConversation.value = renamed
+        chats.save(renamed, chats.messages(id))
+    }
+
+    /** Freebuff has no archived list: the flag is kept with the chat and the sidebar filters on it. */
+    fun setArchived(id: String, archived: Boolean) {
+        val conversation = _conversations.value.firstOrNull { it.id == id } ?: return
+        val changed = conversation.copy(archived = archived, updatedAt = System.currentTimeMillis())
+        _conversations.value = _conversations.value.map { if (it.id == id) changed else it }
     }
 
     override fun deleteConversation(id: String) {

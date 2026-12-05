@@ -354,6 +354,7 @@ fun AgentMark(agent: AgentKind, modifier: Modifier = Modifier, size: Dp = 32.dp,
                 AgentKind.CODEX -> Text(">_", color = accent, fontWeight = FontWeight.Bold, fontSize = (size.value * 0.36f).sp, maxLines = 1)
                 AgentKind.LOCAL -> Icon(androidx.compose.material.icons.Icons.Outlined.Memory, null, tint = accent, modifier = Modifier.size(size * 0.52f))
                 AgentKind.DSH -> Text("DS", color = accent, fontWeight = FontWeight.Bold, fontSize = (size.value * 0.34f).sp, maxLines = 1)
+                AgentKind.FREEBUFF -> Text("FB", color = accent, fontWeight = FontWeight.Bold, fontSize = (size.value * 0.34f).sp, maxLines = 1)
             }
         }
         if (statusColor != null) {

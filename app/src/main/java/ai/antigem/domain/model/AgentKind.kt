@@ -8,6 +8,8 @@ enum class AgentKind {
     CODEX,
     /** DeepSeek Harness (npm @deepseek-ai/dsh), run by the bridge: any provider, custom ones included (data/agent/dsh). */
     DSH,
+    /** Freebuff's agent, run by the bridge's Node runtime on a Freebuff account key (data/agent/freebuff). */
+    FREEBUFF,
     /** On-device models run by the app itself (LiteRT-LM): plain chat, no tools (data/agent/local). Last in every list. */
     LOCAL
 }

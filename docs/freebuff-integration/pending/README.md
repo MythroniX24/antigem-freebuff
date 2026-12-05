@@ -1,25 +1,20 @@
-# Pending: register the Freebuff agent
+# Applied: the Freebuff agent is registered in the app
 
-`FreebuffChatBackend.kt` here implements `ai.antigem.data.agent.AgentChatBackend` for the
-Freebuff runtime. It is not in the app's source set because registering it is a cross-cutting
-change that could not be compiled in the environment where it was written.
+This folder is kept for history. The file that used to live here
+(`FreebuffChatBackend.kt`) now sits in the app's own source set at
+`app/src/main/java/ai/antigem/data/agent/freebuff/FreebuffChatBackend.kt` and is wired into
+`ChatViewModel` / `ChatScreen` / `SettingsDialog`.
 
-## To apply it
+The steps this note used to list have been done:
 
-1. Move the file to
-   `app/src/main/java/ai/antigem/data/agent/freebuff/FreebuffChatBackend.kt`.
-2. Add `FREEBUFF` to `domain/model/AgentKind.kt` (before `LOCAL`, which must stay last).
-3. Add `AgentKind.FREEBUFF -> v[6]` to `ChatViewModel.byAgent` and give it a seventh
-   `StateFlow` argument (the file already assumes the 7-way `combine(listOf(...))` form shown in
-   the integration notes).
-4. Add branches to every exhaustive `when` over `AgentKind` — the compiler lists them; there are
-   59 `AgentKind.DSH ->` sites in this tree, most of which want "same as DSH" behaviour or a
-   label/icon.
-5. In `ChatViewModel`: instantiate the backend, include it in `byAgent`, `dispatch`,
-   `stopStreaming`, `startNewChat`, `selectConversation`, and `applyAgents` (start/stop).
-6. Add `--no-freebuff` to `AgentPreferences.bridgeFlags()` — the bridge already accepts it.
-7. Build the settings section (connect → `connect(key)`, status → `runtime`, models →
-   `availableModels`, sign out → `disconnect()`) and the chat's approval card
-   (`pendingApprovals` / `answerApproval`).
+1. `AgentKind.FREEBUFF` added (before `LOCAL`, which stays last).
+2. Backend constructed in `ChatViewModel` (`freebuffBackend`, `freebuffPrefs`).
+3. `byAgent` grew a seventh flow, and every chat action (send, stop, select, delete, rename,
+   archive, model, load messages) dispatches to the Freebuff backend.
+4. Every exhaustive `when` over `AgentKind` has a `FREEBUFF` branch (same-as-DSH where the agent
+   has no special case, its own where it does).
+5. The bridge is started with `--no-freebuff` unless the agent is enabled.
+6. Settings → Freebuff connects an API key, shows the runtime, reads the model catalog, signs out;
+   the chat shows an allow/deny card when the runtime asks to run a command.
 
-Then `./gradlew :app:compileDebugKotlin` on a machine with at least 8 GB of RAM.
+What is still missing is listed in `../LIMITATIONS.md`.
