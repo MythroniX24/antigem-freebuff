@@ -248,21 +248,46 @@ async function commandRun(flags: Record<string, string>): Promise<void> {
 
   const abort = new AbortController()
   const onSignal = () => {
+    // Stop cancels the turn, not the conversation: the free session stays held
+    // for the next message (the TUI's /stop does the same).
     abort.abort()
-    void callFreebuffSession('DELETE', token, {}).catch(() => {})
     process.exit(130)
   }
   process.on('SIGINT', onSignal)
   process.on('SIGTERM', onSignal)
 
-  let session
-  try {
-    session = await callFreebuffSession('POST', token, {
-      model: selection,
-      signal: abort.signal,
-    })
-  } catch (error) {
-    fail(error instanceof Error ? error.message : String(error), 'session_failed')
+  // A free session is a scarce, per-account resource (daily admission limits),
+  // so a later turn reuses the session this conversation already holds instead
+  // of opening a new one. The TUI behaves the same way: admission happens once
+  // per conversation, not once per message.
+  const saved = readStateFile(flags.state)
+  let session: Awaited<ReturnType<typeof callFreebuffSession>> | null = null
+  const held = saved?.session?.instanceId
+  if (held) {
+    try {
+      const current = await callFreebuffSession('GET', token, {
+        instanceId: held,
+        signal: abort.signal,
+      })
+      if (
+        current.status === 'active' &&
+        (!current.model || current.model === selection || current.model === saved?.session?.model)
+      ) {
+        session = current
+      }
+    } catch {
+      // Expired or superseded: admit a fresh session below.
+    }
+  }
+  if (!session) {
+    try {
+      session = await callFreebuffSession('POST', token, {
+        model: selection,
+        signal: abort.signal,
+      })
+    } catch (error) {
+      fail(error instanceof Error ? error.message : String(error), 'session_failed')
+    }
   }
 
   if (session.status !== 'active') {
@@ -290,7 +315,7 @@ async function commandRun(flags: Record<string, string>): Promise<void> {
   const client = await getCodebuffClient()
   if (!client) fail('Could not create the Freebuff client.', 'client_failed')
 
-  const previousRun = readRunState(flags.state)
+  const previousRun = saved?.runState ?? null
   const agent = getAgentIdForMode('LITE')
   const agentDefinitions = loadAgentDefinitions()
 
@@ -319,7 +344,12 @@ async function commandRun(flags: Record<string, string>): Promise<void> {
       },
     } as Parameters<typeof client.run>[0])
 
-    if (state && flags.state) writeRunState(flags.state, state)
+    if (state && flags.state) {
+      writeStateFile(flags.state, {
+        runState: state,
+        session: { instanceId, model: session.model ?? selection },
+      })
+    }
     const output = state?.output
     emit({
       type: 'antigem_done',
@@ -329,24 +359,31 @@ async function commandRun(flags: Record<string, string>): Promise<void> {
     })
   } catch (error) {
     fail(error instanceof Error ? error.message : String(error), 'run_failed')
-  } finally {
-    await callFreebuffSession('DELETE', token, {}).catch(() => {})
   }
 
   process.exit(0)
 }
 
-function readRunState(stateFile?: string): RunState | null {
+type StateFile = {
+  runState?: RunState | null
+  session?: { instanceId?: string; model?: string }
+}
+
+/** The conversation's saved state. Older files held a bare RunState. */
+function readStateFile(stateFile?: string): StateFile | null {
   if (!stateFile) return null
   try {
     if (!fs.existsSync(stateFile)) return null
-    return JSON.parse(fs.readFileSync(stateFile, 'utf8')) as RunState
+    const parsed = JSON.parse(fs.readFileSync(stateFile, 'utf8'))
+    if (!parsed || typeof parsed !== 'object') return null
+    if ('runState' in parsed || 'session' in parsed) return parsed as StateFile
+    return { runState: parsed as RunState }
   } catch {
     return null
   }
 }
 
-function writeRunState(stateFile: string, state: RunState): void {
+function writeStateFile(stateFile: string, state: StateFile): void {
   try {
     fs.writeFileSync(stateFile, JSON.stringify(state), { mode: 0o600 })
   } catch {

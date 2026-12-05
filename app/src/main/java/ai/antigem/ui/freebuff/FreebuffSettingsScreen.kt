@@ -226,7 +226,7 @@ fun FreebuffSettingsScreen(backend: FreebuffChatBackend, modifier: Modifier = Mo
                 Text("Model", fontWeight = FontWeight.Bold, fontSize = 14.sp)
                 if (models.isEmpty()) {
                     Text(
-                        if (connected) "No models yet: reload them above." else "Connect an account to read its models.",
+                        if (connected) "No models yet: reload them above." else "Sign in to read the account's models.",
                         fontSize = 12.5.sp
                     )
                 } else {
