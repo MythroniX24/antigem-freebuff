@@ -298,6 +298,7 @@ object LocalServerManager {
         val freebuffParam = if (freebuffEnabled && !isChroot) {
             val host = ai.antigem.data.agent.freebuff.FreebuffRuntime.hostDir(context)
             val node = ai.antigem.data.agent.freebuff.FreebuffRuntime.nodeBinary(context)
+            // The host finds the installed Freebuff CLI next to its own state (~/.antigem_freebuff/cli).
             " --freebuff-host \"${host.absolutePath}\"" +
                 if (node.isFile) " --freebuff-node \"${node.absolutePath}\"" else ""
         } else {

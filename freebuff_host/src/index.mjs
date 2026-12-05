@@ -28,6 +28,10 @@ function parseArgs(argv) {
     skillsDir: path.join(os.homedir(), '.antigem_freebuff', 'skills'),
     // the MCP servers the app lets the user edit, in Claude Code's format
     mcpFile: path.join(os.homedir(), '.antigem_freebuff', 'mcp.json'),
+    // the installed Freebuff CLI (its headless.js), which performs the real
+    // browser sign-in and the free-mode session itself
+    cliDir: path.join(os.homedir(), '.antigem_freebuff', 'cli'),
+    cliNode: process.env.FREEBUFF_NODE ?? '',
     apiBase: process.env.FREEBUFF_API_BASE ?? DEFAULT_API_BASE,
     agent: process.env.FREEBUFF_AGENT ?? 'codebuff/base@0.0.16',
   }
@@ -56,6 +60,12 @@ function parseArgs(argv) {
         break
       case '--mcp-file':
         out.mcpFile = path.resolve(next())
+        break
+      case '--cli-dir':
+        out.cliDir = path.resolve(next())
+        break
+      case '--cli-node':
+        out.cliNode = next()
         break
       case '--api-base':
         out.apiBase = next()
@@ -97,6 +107,8 @@ const server = createServer({
   stateDir: args.stateDir,
   skillsDir: args.skillsDir,
   mcpFile: args.mcpFile,
+  cliDir: args.cliDir,
+  cliNode: args.cliNode,
   defaultAgent: args.agent,
 })
 

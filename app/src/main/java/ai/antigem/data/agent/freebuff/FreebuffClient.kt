@@ -85,9 +85,50 @@ class FreebuffClient(private val bridge: AgyBridgeService = AgyBridgeService.ins
             .getOrNull()
     }
 
-    /** The account's model catalog, read from the backend at call time. */
-    suspend fun catalog(apiKey: String): FreebuffCatalog {
-        val text = execute(post("/v1/models", buildJsonObject { put("apiKey", apiKey) }))
+    /** The account the installed Freebuff CLI is signed in to (browser sign-in). */
+    suspend fun authStatus(): FreebuffAuth {
+        val o = json.parseToJsonElement(execute(Request.Builder().url(url("/v1/auth/status")).get().build())).jsonObject
+        val user = o["user"] as? JsonObject
+        return FreebuffAuth(
+            installed = o.bool("installed"),
+            signedIn = o.bool("signedIn"),
+            email = user?.string("email"),
+            name = user?.string("name"),
+            error = o.string("error")
+        )
+    }
+
+    /**
+     * Starts the browser sign-in. The returned URL is Freebuff's own login page:
+     * the account is signed in there, and the CLI picks the session up.
+     */
+    suspend fun startLogin(): String? {
+        val text = execute(post("/v1/auth/login", buildJsonObject { }))
+        return json.parseToJsonElement(text).jsonObject.string("url")
+    }
+
+    /** Whether the browser sign-in is still waiting, and who it signed in. */
+    suspend fun loginState(): FreebuffLogin {
+        val o = json.parseToJsonElement(execute(Request.Builder().url(url("/v1/auth/login/status")).get().build())).jsonObject
+        val user = o["user"] as? JsonObject
+        return FreebuffLogin(
+            running = o.bool("running"),
+            signedIn = o.bool("signedIn"),
+            url = o.string("url"),
+            email = user?.string("email"),
+            name = user?.string("name"),
+            error = o.string("error")
+        )
+    }
+
+    /** Signs the CLI out (its stored credentials are deleted). */
+    suspend fun logoutAccount() {
+        execute(post("/v1/auth/logout", buildJsonObject { }))
+    }
+
+    /** The account's model catalog, read through the signed-in CLI at call time. */
+    suspend fun catalog(): FreebuffCatalog {
+        val text = execute(post("/v1/models", buildJsonObject { }))
         val root = json.parseToJsonElement(text).jsonObject
         val source = root["source"]?.jsonPrimitive?.contentOrNullSafe() ?: "catalog"
         val supportsSelection = root["supportsModelSelection"]?.jsonPrimitive?.content == "true"
@@ -141,7 +182,6 @@ class FreebuffClient(private val bridge: AgyBridgeService = AgyBridgeService.ins
     fun run(
         sessionId: String,
         prompt: String,
-        apiKey: String,
         model: String?,
         workspace: String,
         effort: String? = null,
@@ -149,7 +189,6 @@ class FreebuffClient(private val bridge: AgyBridgeService = AgyBridgeService.ins
         val body = buildJsonObject {
             put("sessionId", sessionId)
             put("prompt", prompt)
-            put("apiKey", apiKey)
             if (!model.isNullOrBlank()) put("model", model)
             if (workspace.isNotBlank()) put("cwd", workspace)
             // lite | normal | max: the host turns this into the SDK's cost mode.
@@ -232,6 +271,25 @@ class FreebuffClient(private val bridge: AgyBridgeService = AgyBridgeService.ins
 
 /** The bridge has no Freebuff support, or the runtime failed. */
 class FreebuffException(message: String, val status: Int? = null) : Exception(message)
+
+/** The account the installed Freebuff CLI is signed in to. */
+data class FreebuffAuth(
+    val installed: Boolean = false,
+    val signedIn: Boolean = false,
+    val email: String? = null,
+    val name: String? = null,
+    val error: String? = null
+)
+
+/** One browser sign-in attempt. */
+data class FreebuffLogin(
+    val running: Boolean = false,
+    val signedIn: Boolean = false,
+    val url: String? = null,
+    val email: String? = null,
+    val name: String? = null,
+    val error: String? = null
+)
 
 data class FreebuffStatus(
     val available: Boolean = false,

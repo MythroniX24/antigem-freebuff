@@ -38,8 +38,9 @@ data class FreebuffApproval(
  * approvals the runtime asks for are exposed as [pendingApprovals] instead of
  * being auto-accepted, and a turn can be cancelled from the chat's Stop button.
  *
- * The account key lives in [FreebuffPreferences] (Keystore-sealed) and is sent
- * with each run over the loopback bridge; this backend never writes it anywhere.
+ * The account is the Freebuff CLI's own browser sign-in: the session stays in
+ * the CLI's credential store (`~/.config/manicode`), so this backend never sees
+ * or stores a token — only the account email for the Settings row.
  */
 class FreebuffChatBackend(
     private val application: Application,
@@ -115,11 +116,15 @@ class FreebuffChatBackend(
         _conversations.value = chats.conversations()
         refreshSlashCommands()
         backendScope.launch {
-            // First use on this phone: unpack the bundled host and make sure Node.js is there.
-            if (!FreebuffRuntime.isInstalled(application) || !FreebuffRuntime.nodeBinary(application).isFile) {
+            // First use on this phone: unpack the bundled host and CLI, and make sure Node.js is there.
+            if (!FreebuffRuntime.isInstalled(application) ||
+                !FreebuffRuntime.isCliInstalled(application) ||
+                !FreebuffRuntime.nodeBinary(application).isFile
+            ) {
                 prepareRuntime()
             }
             refreshRuntime()
+            refreshAccount()
             if (prefs.connected.value) refreshModels()
         }
     }
@@ -169,15 +174,15 @@ class FreebuffChatBackend(
         _runtime.value = runCatching { client.status() }.getOrNull()
     }
 
-    /** Reads the model catalog for the connected account. */
+    /** Reads the model catalog for the signed-in account. */
     suspend fun refreshModels() {
-        val key = prefs.apiKey() ?: run {
+        if (!prefs.connected.value) {
             _availableModels.value = emptyList()
             return
         }
         _isRefreshingModels.value = true
         try {
-            val catalog = client.catalog(key)
+            val catalog = client.catalog()
             _catalogSource.value = catalog.source
             _availableModels.value = catalog.models.map { model ->
                 AiModel(
@@ -204,19 +209,40 @@ class FreebuffChatBackend(
         }
     }
 
-    /** Verifies a key and keeps it (Keystore-sealed) when Freebuff accepts it. */
-    suspend fun connect(apiKey: String): Result<String?> = runCatching {
-        val email = client.verify(apiKey)
-        prefs.connect(apiKey, email)
-        refreshModels()
-        email
+    /**
+     * Starts the browser sign-in and returns the URL Freebuff issued. The user
+     * signs in on Freebuff's own page; the CLI stores the session itself, so
+     * nothing secret is ever handled by the app.
+     */
+    suspend fun signIn(): Result<String> = runCatching {
+        client.startLogin() ?: error("Freebuff did not return a sign-in URL.")
     }.onFailure { _conversationError.value = it.message }
 
+    /** Polls the CLI once: still waiting, or signed in as someone. */
+    suspend fun checkSignIn(): Result<FreebuffLogin> = runCatching { client.loginState() }
+        .onSuccess { state ->
+            if (state.signedIn) {
+                prefs.setSignedIn(state.email)
+                refreshModels()
+            }
+            if (state.error != null) _conversationError.value = state.error
+        }
+
+    /** Re-reads the account from the CLI (e.g. after the app was restarted). */
+    suspend fun refreshAccount(): Result<FreebuffAuth> = runCatching { client.authStatus() }
+        .onSuccess { status ->
+            if (status.installed) {
+                if (status.signedIn) prefs.setSignedIn(status.email) else prefs.disconnect()
+            }
+        }
+
+    /** Signs out: the CLI deletes its stored credentials. */
     fun disconnect() {
         prefs.disconnect()
         _availableModels.value = emptyList()
         _selectedModelId.value = ""
         _catalogSource.value = null
+        backendScope.launch { runCatching { client.logoutAccount() } }
     }
 
     /** Answers a pending action. */
@@ -263,9 +289,9 @@ class FreebuffChatBackend(
     override fun sendMessage(content: String) {
         if (handleCommand(content)) return
         if (turnJob?.isActive == true) return
-        val key = prefs.apiKey()
-        if (key == null) {
-            _conversationError.value = "Connect your Freebuff account in Settings before sending a message."
+        if (!prefs.connected.value) {
+            _conversationError.value =
+                "Sign in to Freebuff in Settings (the browser sign-in) before sending a message."
             return
         }
         val conversation = store.currentConversation.value ?: run {
@@ -312,7 +338,6 @@ class FreebuffChatBackend(
                 client.run(
                     sessionId = conversation.sessionId,
                     prompt = content,
-                    apiKey = key,
                     model = modelHandle,
                     workspace = conversation.workspaceUri.ifBlank { prefs.workspace.value },
                     effort = prefs.effort.value.takeIf { it.isNotBlank() }
@@ -486,7 +511,8 @@ class FreebuffChatBackend(
             "skills" -> replyLocally(text, skillsText())
             "connect" -> replyLocally(
                 text,
-                "Open Settings → Freebuff to connect or change the account key. It is checked with Freebuff and kept sealed on this device."
+                "Open Settings → Freebuff and tap \"Sign in with Freebuff\": the browser signs you in on Freebuff's own page, " +
+                    "and the Freebuff CLI on this phone keeps the session."
             )
             else -> return false
         }
@@ -513,7 +539,7 @@ class FreebuffChatBackend(
             return if (prefs.connected.value) {
                 "No models loaded yet: \"/models\" reloads the account's catalog."
             } else {
-                "Connect your Freebuff account first (Settings → Freebuff, or /connect)."
+                "Sign in to Freebuff first (Settings → Freebuff, or /connect)."
             }
         }
         val chosen = models.firstOrNull { it.id == _selectedModelId.value }?.displayName ?: "the agent's default"
@@ -588,6 +614,7 @@ class FreebuffChatBackend(
             appendLine("Account: $connectedLabel")
             appendLine("Runtime: $runtimeLine")
             appendLine("Runtime files: " + if (FreebuffRuntime.isInstalled(application)) "installed" else "not installed")
+            appendLine("Freebuff CLI: " + if (FreebuffRuntime.isCliInstalled(application)) "installed" else "not installed")
             appendLine("Node.js: " + if (FreebuffRuntime.nodeBinary(application).isFile) "installed" else "not installed")
             appendLine("Effort: " + FreebuffPreferences.effortLabel(prefs.effort.value))
             appendLine("Model: " + (_availableModels.value.firstOrNull { it.id == _selectedModelId.value }?.displayName
@@ -679,7 +706,7 @@ class FreebuffChatBackend(
             ),
             ai.antigem.data.remote.SlashCommandItem("status", "/status", "Account, runtime and model state", "command"),
             ai.antigem.data.remote.SlashCommandItem("skills", "/skills", "Skills the agent can load", "command"),
-            ai.antigem.data.remote.SlashCommandItem("connect", "/connect", "Connect or change the account key", "command")
+            ai.antigem.data.remote.SlashCommandItem("connect", "/connect", "Sign in to Freebuff in the browser", "command")
         )
 
         val HELP_TEXT = """
@@ -692,7 +719,7 @@ class FreebuffChatBackend(
             • /workspace [path] — where the agent works
             • /status — account, runtime, model
             • /skills — skills the agent can load
-            • /connect — connect or change the account key
+            • /connect — sign in to Freebuff in the browser
 
             Anything else you type goes to the agent. It asks before running a terminal command, and Stop cancels the turn.
         """.trimIndent()

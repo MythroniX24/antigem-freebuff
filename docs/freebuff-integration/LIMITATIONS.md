@@ -2,81 +2,72 @@
 
 Everything below is a real gap, not a TODO dressed up as done.
 
-## What is in the app now
+## What works in the code
 
-- `AgentKind.FREEBUFF` is registered, so the agent appears in the first-launch picker, the
-  new-chat agent picker, the history drawer's filter and Settings → Agents.
-- Its chats use the normal chat surface; typing, Stop, rename, delete, archive, fork, export and
-  message history all go to the Freebuff backend.
-- **The runtime ships inside the APK.** `freebuff_host/` (its `src/` and the `@codebuff/sdk`
-  `node_modules/`) is packed by the `bundleFreebuffRuntime` Gradle task into
-  `assets/freebuff_host.zip`; `FreebuffRuntime.kt` unpacks it into the app's files on first use and
-  re-unpacks after an app update. The bridge is started with `--freebuff-host` (and
-  `--freebuff-node` when Node is present) by `LocalServerManager.resolveServerCommand`.
-- **Node.js is installed on demand**: when the runtime is missing Node, the app runs
-  `apt-get install nodejs` in its own Linux environment (`FreebuffRuntime.ensureNode`), once. The
-  settings page shows the state and a button to reinstall.
-- **Chat commands** the app answers itself: `/help`, `/new`, `/stop`, `/models`, `/model <name>`,
-  `/effort lite|normal|max`, `/workspace [path]`, `/status`, `/skills`, `/connect`. They appear in
-  the chat's "/" menu; anything else starting with "/" goes to the agent unchanged.
-- **Reasoning effort**: Settings → Freebuff and `/effort` choose `lite` / `normal` / `max`, sent
-  with each turn as the SDK's `costMode` ("Default" leaves it to the engine).
-- **Skills**: `~/.antigem_freebuff/skills/<name>/SKILL.md` is the host's `--skills-dir`, the SDK's
-  own skills directory; the agent lists and loads them by name. Settings shows the folder and a
-  reload button, `/skills` lists them.
-- **MCP servers**: `~/.antigem_freebuff/mcp.json` (Claude Code's `{"mcpServers": {…}}` format) is
-  read by the host before each turn and attached to the run's agent definition. The settings page
-  edits and saves it.
-- Tool approvals are Allow/Deny dialogs in the chat; unanswered ones are denied after five minutes.
+- **Sign in with Freebuff in the browser.** Settings → Freebuff asks the installed
+  CLI for a login URL, opens it, and polls until the account approves it. No API
+  key is typed. The session lives in the CLI's own store
+  (`$HOME/.config/manicode`), so a terminal `freebuff login` and AntiGem share it.
+- **The Freebuff CLI ships in the APK.** `freebuff_cli/build.sh` builds it from
+  upstream's Apache-2.0 source at a pinned commit; `FreebuffRuntime` unpacks
+  `assets/freebuff_cli.zip` and the host runs it on the environment's Node.js.
+- **Chat turns** stream the CLI's own events (text, tool calls/results, subagents,
+  reasoning, errors) into the app's chat, with Stop cancelling the CLI process.
+- **Model catalog** comes from the signed-in CLI (no key, no hardcoded list).
+- **Reasoning effort** (`lite` / `normal` / `max`) is passed to the run.
+- **Skills** (`~/.antigem_freebuff/skills/<name>/SKILL.md`) and **MCP servers**
+  (`~/.antigem_freebuff/mcp.json`) are read by the CLI's own loader.
+- **Chat commands**: `/help`, `/new`, `/stop`, `/models`, `/model`, `/effort`,
+  `/workspace`, `/status`, `/skills`, `/connect`.
 
-## Remaining gaps in the app
+## Gaps you should know about
 
-1. **No device run.** Nothing here has been executed on a phone. CI compiles the Kotlin and builds
-   the APK; the runtime, Node install, commands, skills, MCP and effort paths are unproven on
-   hardware.
-2. **Ubuntu chroot mode does not get the runtime.** `resolveServerCommand` passes
-   `--freebuff-host` only outside the chroot (the app's files folder is not the chroot's), so in
-   chroot mode Freebuff reports "not installed" rather than failing obscurely.
-3. **APK size.** Bundling the runtime adds ~26 MB compressed.
-4. **No dedicated Freebuff chat UI.** It borrows the generic surface: no Freebuff-specific status
-   card, usage meter or subagent tree (subagents still show as tool rows).
-5. **Approvals are answered one at a time**, first-in-first-out.
-6. **New strings are English only** (settings page, agent labels, command answers); other
-   languages fall back to English.
-7. **Jarvis refuses to drive Freebuff** ("Jarvis can't run tasks in a Freebuff chat yet") instead
-   of silently falling back to another agent.
+1. **Nothing has run on a phone.** The CLI bundle is built and driven end to end
+   here (a real `freebuff.com` sign-in URL through host → CLI), but no phone, no
+   arm64 device and no signed-in account exist in this environment. The first
+   turn, the session admission, the Android Node runtime and the browser intent
+   are unproven on hardware.
+2. **No per-command approval in CLI mode.** Upstream's CLI is an agentic client:
+   its tools run in the working folder without asking. The earlier key-based SDK
+   path had an Allow/Deny handshake for terminal commands; the CLI path does not
+   add one. The turn is confined to the workspace folder you choose, but the agent
+   can still modify files there. Keep the workspace to a folder you are willing to
+   let an agent change.
+3. **Ad surfaces are not rendered.** Freebuff's free tier is ad-supported; the
+   CLI's ads are part of its terminal UI, and the headless entry does not draw
+   them. Session admission and every server-side limit still apply, but the
+   in-app ad panel a terminal user sees has no equivalent yet. This is the next
+   thing to add for parity with the CLI's own client.
+4. **One turn at a time**, one process per turn: a turn spawns the CLI, and the
+   conversation continues from the state file the CLI wrote.
+5. **APK size.** The CLI package adds ~1.1 MB compressed; the runtime host still
+   adds ~26 MB.
+6. **Chroot mode** (`LocalServerManager` chroot path) does not get the runtime or
+   the CLI: the app's files are not the chroot's. It reports "not installed".
+7. **Jarvis refuses to drive Freebuff** rather than silently using another agent.
+8. **English only** for the settings page, agent labels and command answers.
 
-## Upstream gaps that no client can fix
+## Upstream constraints
 
-1. **Free-tier models are not available to third-party clients.** The catalog and completions
-   path is bound to per-install Ed25519 device keys minted by Freebuff's own CLI/Desktop
-   (`/api/v1/freebuff/device-keys`). This integration uses an API key from the user's Freebuff
-   account; whether that key may call a given model is the server's decision and is surfaced as an
-   auth error, never worked around.
-2. **Published SDK vs. repository SDK.** npm `@codebuff/sdk@0.10.7` (what the host installs) does
-   not expose `terminalCommandBroker`, `byok` or `requestHeaders`, though the repository's
-   `sdk/src` does. Consequences:
-   - terminal approval is implemented with `overrideTools.run_terminal_command` and the host's own
-     `bash` invocation, not the SDK's broker;
-   - file tools (`write_file`, `str_replace`, `apply_patch`, `read_files`) are confined only by the
-     run's working directory, which is validated against the allowed project roots. Absolute-path
-     escapes by a tool are not intercepted. This is weaker than AntiGem's other agents, whose
-     bridge enforces per-tool policy;
-   - BYOK (the user's own OpenRouter key) is not usable until the SDK is built from source.
-3. **Model→agent mapping.** A run is identified by a Freebuff agent id; when a catalog handle or an
-   MCP server is chosen the host sends an inline agent definition. That keeps the engine and its
-   tools, but the server-registry agent the Freebuff CLI would pick (its own orchestration prompt)
-   is not reproduced.
-4. **No usage/quota display.** `/api/v1/usage` exists for the CLI, but no endpoint is confirmed for
-   an API key, so no numbers are shown rather than guessed.
+1. **Headless support is not upstream.** Freebuff's own issue #947 asks for
+   `--print`/stream-json and does not have it yet; the CLI is a TUI with no
+   scriptable mode. This repo's headless entry is a fork, not an upstream
+   feature, and must be rebuilt against each upstream snapshot it targets
+   (`FREEBUFF_CLI_COMMIT`, `freebuff_cli/build.sh`).
+2. **Free mode belongs to the CLI's session protocol.** The session admission
+   headers, catalog protocol version and device-key signature all come from the
+   CLI source; if Freebuff changes them, the fork must be updated. This is why the
+   CLI build is pinned to a commit rather than tracking `main`.
+3. **The paid/key path** (`apiKey` → published `@codebuff/sdk`, `src/runner.mjs`)
+   remains available and unchanged, for a developer key the user creates
+   themselves.
 
 ## What has and has not been verified
 
-- **Verified here:** the runtime host's protocol (14 Node tests), the Go supervisor (5 Go tests,
-  `go vet` clean), the bridge end to end against the real host process, and — in CI — the Kotlin
-  compile and the APK build.
-- **Not verified:** anything on a phone, a live Freebuff account (no credentials exist here; the
-  unauthenticated probes answered 404), and the real SDK runner (`src/runner.mjs`), which needs a
-  key. Android compatibility of Node 22 + `@codebuff/sdk` on arm64 is untested; the SDK ships only
-  JavaScript and WebAssembly (no `.node` binaries), which is why it is expected to work, and Bun is
-  the documented fallback (`--freebuff-node bun`).
+- **Verified here:** the CLI bundle builds from the pinned commit; `status`,
+  `login` (real `https://freebuff.com/login?auth_code=…` URL and polling) and the
+  NDJSON protocol; the runtime host routes and run stream with the real CLI
+  (20 Node tests, plus a manual host→CLI run that returned a real sign-in URL).
+- **Not verified:** completing a sign-in (needs an account), a real agent turn
+  (needs a session), the Kotlin compile (CI compiles it) and anything on an
+  Android device.

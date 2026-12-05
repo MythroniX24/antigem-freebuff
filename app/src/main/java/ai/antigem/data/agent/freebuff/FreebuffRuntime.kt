@@ -27,6 +27,7 @@ object FreebuffRuntime {
 
     private const val TAG = "FreebuffRuntime"
     private const val ASSET = "freebuff_host.zip"
+    private const val CLI_ASSET = "freebuff_cli.zip"
     private const val STAMP = ".installed"
 
     /** What an install attempt did: [ok] plus a line the settings page can show. */
@@ -42,6 +43,16 @@ object FreebuffRuntime {
     /** `~/.antigem_freebuff`: the host's own state (session run states live under `sessions/`). */
     private fun rootDir(context: Context): File =
         File(LocalEnvironmentManager.getHomeDir(context), ".antigem_freebuff")
+
+    /**
+     * The installed Freebuff CLI package (`headless.js` lives here). It is the
+     * official CLI's own source built with a headless entry, so it signs in
+     * through the browser and opens the free session exactly as the TUI does.
+     */
+    fun cliDir(context: Context): File = File(rootDir(context), "cli")
+
+    /** The CLI package is there and runnable. */
+    fun isCliInstalled(context: Context): Boolean = File(cliDir(context), "headless.js").isFile
 
     /** The skills the agent may load; each one is `<name>/SKILL.md`. */
     fun skillsDir(context: Context): File = File(rootDir(context), "skills")
@@ -147,14 +158,72 @@ object FreebuffRuntime {
             }
         }
 
-    /** Unpacks the host, then makes sure Node.js is there. */
+    /**
+     * Unpacks the Freebuff CLI package into [cliDir]. Like the host it is
+     * version-stamped, so an app update replaces it.
+     */
+    suspend fun installCli(context: Context, force: Boolean = false): Result = withContext(Dispatchers.IO) {
+        val target = cliDir(context)
+        val stamp = File(target, STAMP)
+        val wanted = BuildConfig.VERSION_NAME
+        if (!force && isCliInstalled(context) && stamp.isFile && stamp.readText().trim() == wanted) {
+            return@withContext Result(true, "The Freebuff CLI is installed.")
+        }
+        try {
+            val assets = runCatching { context.assets.list("")?.toList() }.getOrNull().orEmpty()
+            if (CLI_ASSET in assets) {
+                if (target.exists()) target.deleteRecursively()
+                if (!target.mkdirs() && !target.isDirectory) {
+                    return@withContext Result(false, "Could not create ${target.absolutePath}.")
+                }
+                val root = target.canonicalFile
+                context.assets.open(CLI_ASSET).use { input ->
+                    ZipInputStream(input.buffered(64 * 1024)).use { zip ->
+                        while (true) {
+                            val entry = zip.nextEntry ?: break
+                            val out = File(target, entry.name)
+                            if (out.canonicalPath != root.path &&
+                                !out.canonicalPath.startsWith(root.path + File.separator)
+                            ) {
+                                zip.closeEntry()
+                                continue
+                            }
+                            if (entry.isDirectory) {
+                                out.mkdirs()
+                            } else {
+                                out.parentFile?.mkdirs()
+                                out.outputStream().use { output -> zip.copyTo(output) }
+                            }
+                            zip.closeEntry()
+                        }
+                    }
+                }
+            }
+            if (!isCliInstalled(context)) {
+                return@withContext Result(
+                    false,
+                    "This build does not bundle the Freebuff CLI (assets/$CLI_ASSET is missing)."
+                )
+            }
+            stamp.writeText(wanted)
+            Log.d(TAG, "Freebuff CLI unpacked into ${target.absolutePath}")
+            Result(true, "The Freebuff CLI is installed (${target.absolutePath}).")
+        } catch (e: Exception) {
+            Log.e(TAG, "unpacking the Freebuff CLI failed", e)
+            Result(false, "Could not install the Freebuff CLI: ${e.message}")
+        }
+    }
+
+    /** Unpacks the host and the CLI package, then makes sure Node.js is there. */
     suspend fun ensure(context: Context, force: Boolean = false, onLine: (String) -> Unit = {}): Result {
         val host = install(context, force)
         if (!host.ok) return host
+        val cli = installCli(context, force)
+        if (!cli.ok) return cli
         val node = ensureNode(context, onLine)
         if (!node.ok) return node
         skillsDir(context).mkdirs()
-        return Result(true, "The Freebuff runtime is ready (Node.js + freebuff_host).")
+        return Result(true, "The Freebuff runtime is ready (Node.js + freebuff_host + Freebuff CLI).")
     }
 
     /** The skill names in [skillsDir] (one folder per skill with a SKILL.md). */

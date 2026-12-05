@@ -88,3 +88,6 @@ chat_issue.md
 /antigem_website/
 /my_website/
 /website/
+
+# Built Freebuff CLI package (freebuff_cli/build.sh)
+app/src/main/assets/freebuff_cli.zip

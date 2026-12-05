@@ -18,6 +18,7 @@ import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -27,7 +28,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.PasswordVisualTransformation
+
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import ai.antigem.data.agent.freebuff.FreebuffChatBackend
@@ -35,14 +36,20 @@ import ai.antigem.data.agent.freebuff.FreebuffPreferences
 import ai.antigem.data.agent.freebuff.FreebuffRuntime
 import androidx.compose.ui.platform.LocalContext
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
+import android.content.Intent
+import android.net.Uri
 
 /**
- * Settings → Freebuff: the account key, what the runtime on the server is doing, the account's model catalog and
- * the sign-out. The key is verified with Freebuff before it is kept (sealed in the Android Keystore, see
- * `FreebuffPreferences`); it is never shown again after that.
+ * Settings → Freebuff: sign in to Freebuff in the browser, what the runtime on the server is doing, the account's
+ * model catalog and the sign-out.
+ *
+ * Signing in is Freebuff's own browser flow: the app asks the installed Freebuff CLI for a login URL, opens it in the
+ * phone's browser, and the CLI keeps polling until the account approves it. The app never sees the password or the
+ * session token; they live in the CLI's own credential store.
  */
 @Composable
 fun FreebuffSettingsScreen(backend: FreebuffChatBackend, modifier: Modifier = Modifier) {
@@ -58,7 +65,7 @@ fun FreebuffSettingsScreen(backend: FreebuffChatBackend, modifier: Modifier = Mo
     val effort by backend.prefs.effort.collectAsState()
     val context = LocalContext.current
 
-    var keyText by remember { mutableStateOf("") }
+    var signInUrl by remember { mutableStateOf<String?>(null) }
     var busy by remember { mutableStateOf(false) }
     var message by remember { mutableStateOf<String?>(null) }
     var mcpText by remember {
@@ -68,6 +75,25 @@ fun FreebuffSettingsScreen(backend: FreebuffChatBackend, modifier: Modifier = Mo
         )
     }
     var mcpMessage by remember { mutableStateOf<String?>(null) }
+
+    // While a browser sign-in is open, ask the CLI how it went.
+    LaunchedEffect(signInUrl) {
+        if (signInUrl == null) return@LaunchedEffect
+        repeat(120) {
+            delay(3_000)
+            val state = backend.checkSignIn().getOrNull() ?: return@repeat
+            if (state.signedIn) {
+                message = "Signed in" + (state.email?.let { " as $it" } ?: "") + "."
+                signInUrl = null
+                return@LaunchedEffect
+            }
+            if (!state.running) {
+                message = state.error ?: "The sign-in did not finish. Try again."
+                signInUrl = null
+                return@LaunchedEffect
+            }
+        }
+    }
 
     Column(
         modifier = modifier
@@ -91,9 +117,11 @@ fun FreebuffSettingsScreen(backend: FreebuffChatBackend, modifier: Modifier = Mo
                 Text(status, fontSize = 13.sp)
                 runtime?.error?.takeIf { runtime?.running == true }?.let { Text(it, fontSize = 12.sp) }
                 val installed = FreebuffRuntime.isInstalled(context)
+                val cliInstalled = FreebuffRuntime.isCliInstalled(context)
                 val node = FreebuffRuntime.nodeBinary(context).isFile
                 Text(
                     (if (installed) "Runtime files: installed" else "Runtime files: not installed on this phone") +
+                        " • " + (if (cliInstalled) "Freebuff CLI: installed" else "Freebuff CLI: not installed") +
                         " • " + (if (node) "Node.js: installed" else "Node.js: not installed"),
                     fontSize = 12.sp
                 )
@@ -101,7 +129,7 @@ fun FreebuffSettingsScreen(backend: FreebuffChatBackend, modifier: Modifier = Mo
                     TextButton(
                         enabled = !installState.busy,
                         onClick = { scope.launch { backend.prepareRuntime(force = true) } }
-                    ) { Text(if (installState.busy) "Installing…" else if (installed && node) "Reinstall runtime" else "Install runtime") }
+                    ) { Text(if (installState.busy) "Installing…" else if (installed && cliInstalled && node) "Reinstall runtime" else "Install runtime") }
                     TextButton(onClick = { scope.launch { backend.refreshRuntime() } }) { Text("Check again") }
                 }
                 installState.message?.let { Text(it, fontSize = 12.sp) }
@@ -135,7 +163,8 @@ fun FreebuffSettingsScreen(backend: FreebuffChatBackend, modifier: Modifier = Mo
             Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text("Account", fontWeight = FontWeight.Bold, fontSize = 14.sp)
                 if (connected) {
-                    Text(email?.takeIf { it.isNotBlank() } ?: "Connected", fontSize = 13.sp)
+                    Text(email?.takeIf { it.isNotBlank() } ?: "Signed in", fontSize = 13.sp)
+                    Text("The session is kept by the Freebuff CLI on this phone.", fontSize = 12.sp)
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         TextButton(onClick = { scope.launch { backend.refreshModels() } }, enabled = !refreshing) {
                             Text(if (refreshing) "Loading models…" else "Reload models")
@@ -147,32 +176,44 @@ fun FreebuffSettingsScreen(backend: FreebuffChatBackend, modifier: Modifier = Mo
                     }
                 } else {
                     Text(
-                        "Paste a Freebuff API key (freebuff.com → Account → Developer API). It is checked with Freebuff, then kept sealed on this device.",
+                        "Sign in on Freebuff's own page. The browser opens freebuff.com, you approve the sign-in there, " +
+                            "and the Freebuff CLI on this phone picks the session up. This app never sees your password.",
                         fontSize = 12.5.sp
                     )
-                    OutlinedTextField(
-                        value = keyText,
-                        onValueChange = { keyText = it },
-                        label = { Text("Freebuff API key") },
-                        singleLine = true,
-                        visualTransformation = PasswordVisualTransformation(),
-                        modifier = Modifier.fillMaxWidth()
-                    )
                     Button(
-                        enabled = keyText.isNotBlank() && !busy,
+                        enabled = !busy && !installState.busy,
                         onClick = {
                             busy = true
                             scope.launch {
-                                val result = backend.connect(keyText.trim())
+                                val result = backend.signIn()
                                 busy = false
-                                message = result.fold(
-                                    { who -> "Connected${if (who.isNullOrBlank()) "." else " as $who."}" },
-                                    { it.message ?: "Freebuff did not accept that key." }
+                                result.fold(
+                                    { url ->
+                                        signInUrl = url
+                                        message = "Waiting for the sign-in to finish…"
+                                        runCatching {
+                                            context.startActivity(
+                                                Intent(Intent.ACTION_VIEW, Uri.parse(url)).addFlags(
+                                                    Intent.FLAG_ACTIVITY_NEW_TASK
+                                                )
+                                            )
+                                        }
+                                    },
+                                    { it -> message = it.message ?: "Could not start the sign-in." }
                                 )
-                                if (result.isSuccess) keyText = ""
                             }
                         }
-                    ) { Text(if (busy) "Checking…" else "Connect") }
+                    ) { Text(if (busy) "Opening…" else "Sign in with Freebuff") }
+                    signInUrl?.let { url ->
+                        Text(url, fontSize = 11.sp)
+                        TextButton(onClick = {
+                            runCatching {
+                                context.startActivity(
+                                    Intent(Intent.ACTION_VIEW, Uri.parse(url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                )
+                            }
+                        }) { Text("Open the sign-in page again") }
+                    }
                 }
                 message?.let { Text(it, fontSize = 12.5.sp) }
                 error?.let { Text(it, fontSize = 12.5.sp, color = MaterialTheme.colorScheme.error) }
@@ -264,7 +305,9 @@ fun FreebuffSettingsScreen(backend: FreebuffChatBackend, modifier: Modifier = Mo
         }
 
         Text(
-            "A chat sends one structured turn at a time: the agent asks before running a terminal command, Stop cancels the turn, and the conversation continues from the runtime's own run state.",
+            "A chat sends one structured turn at a time through the installed Freebuff CLI: Stop cancels the turn, and the " +
+                "conversation continues from the CLI's own run state. The CLI runs its tools in the chosen workspace itself; " +
+                "keep that workspace to a folder you are willing to let it change.",
             fontSize = 11.5.sp
         )
         Spacer(Modifier.height(4.dp))

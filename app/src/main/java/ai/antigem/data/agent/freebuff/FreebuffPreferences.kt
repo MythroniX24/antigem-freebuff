@@ -36,8 +36,12 @@ class FreebuffPreferences private constructor(context: Context) {
     /** The signed-in account's email, when Freebuff reports one. */
     val email: StateFlow<String?> = _email.asStateFlow()
 
-    private val _connected = MutableStateFlow(apiKey() != null)
-    /** An API key is stored and was accepted the last time it was checked. */
+    private val _connected = MutableStateFlow(prefs.getBoolean(KEY_SIGNED_IN, false))
+    /**
+     * The Freebuff CLI on this phone reported a signed-in account. The session
+     * itself lives in the CLI's own credential store (`~/.config/manicode`),
+     * written by the browser sign-in; nothing secret is kept in this class.
+     */
     val connected: StateFlow<Boolean> = _connected.asStateFlow()
 
     private val _selectedModelId = MutableStateFlow(prefs.getString(KEY_MODEL, "") ?: "")
@@ -58,6 +62,13 @@ class FreebuffPreferences private constructor(context: Context) {
         return keys.open(sealed)?.takeIf { it.isNotBlank() }
     }
 
+    /** Records what the CLI's sign-in reported (the session stays in the CLI's own store). */
+    fun setSignedIn(email: String?) {
+        prefs.edit().putBoolean(KEY_SIGNED_IN, true).putString(KEY_EMAIL, email).apply()
+        _email.value = email
+        _connected.value = true
+    }
+
     /** Stores a key that Freebuff already accepted. */
     fun connect(apiKey: String, email: String?) {
         val sealed = keys.seal(apiKey.trim())
@@ -70,9 +81,9 @@ class FreebuffPreferences private constructor(context: Context) {
         _connected.value = true
     }
 
-    /** Forgets the account: the sealed key is removed from the preferences. */
+    /** Forgets the account: the sealed key and the cached account are removed. */
     fun disconnect() {
-        prefs.edit().remove(KEY_API_KEY).remove(KEY_EMAIL).apply()
+        prefs.edit().remove(KEY_API_KEY).remove(KEY_EMAIL).remove(KEY_SIGNED_IN).apply()
         _email.value = null
         _connected.value = false
     }
@@ -154,6 +165,7 @@ class FreebuffPreferences private constructor(context: Context) {
         private const val PREFS = "freebuff_prefs"
         private const val KEY_API_KEY = "api_key_sealed"
         private const val KEY_EMAIL = "account_email"
+        private const val KEY_SIGNED_IN = "cli_signed_in"
         private const val KEY_MODEL = "selected_model"
         private const val KEY_WORKSPACE = "workspace"
         private const val KEY_EFFORT = "effort"

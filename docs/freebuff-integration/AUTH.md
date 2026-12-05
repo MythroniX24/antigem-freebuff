@@ -1,53 +1,65 @@
-# Authentication: what is supported, and what this integration does
+# Authentication: the Freebuff CLI's browser sign-in
 
-## What Freebuff ships
+## What the integration actually does
 
-From the source (`cli/src/login/`, `sdk/src/credentials.ts`, `common/src/util/credentials.ts`):
+The app runs **Freebuff's own CLI** (`freebuff`, Apache-2.0 source, built by this
+repo with one added headless entry). You sign in once, in your browser, on
+Freebuff's own login page. Nothing else is required: no API key is typed into
+AntiGem, and the app never sees your password or your session token.
 
-- `POST /api/auth/cli/code` — begins a sign-in: browser URL + `fingerprintHash` + expiry.
-- `POST /api/auth/cli/status` — polled until the browser approves; returns the user, including
-  `authToken`.
-- `POST /api/auth/cli/logout` — ends the session.
-- Credentials are written to `~/.config/manicode/credentials.json`.
+The flow, end to end:
 
-There is **no OAuth client registration, no PKCE redirect, and no device-code grant documented
-for third-party applications**. The CLI flow is Freebuff's own first-party sign-in, and the
-model paths on top of it are additionally bound to a per-install Ed25519 device key
-(`/api/v1/freebuff/device-keys`, `x-freebuff-device-*` headers). Nothing in the repository
-states that another application may present itself as that client.
+1. `POST https://freebuff.com/api/auth/cli/code` (the CLI's own call) returns a
+   browser `loginUrl` and an expiry. The CLI prints it; the host hands the URL to
+   the app, which opens it in the phone's browser.
+2. You approve the sign-in on freebuff.com.
+3. The CLI polls `POST /api/auth/cli/status` and receives the account, including
+   its device-OAuth `authToken`.
+4. The CLI writes that token to **its own credential store**
+   (`$HOME/.config/manicode/credentials.json`, or the OS keychain where it has
+   one). AntiGem never reads it and never stores it.
+5. Every later launch reuses that session. `logout` deletes it (`POST
+   /api/auth/cli/logout`).
 
-The repository does document an external, credential-based path: the developer API at
-`https://freebuff.com/api/v1/paid`, OpenAI-compatible, with a key the account owner creates at
-`https://freebuff.com/account/api` (`common/src/templates/guidance.ts`), and the published
-Apache-2.0 `@codebuff/sdk`, whose documented embedding takes an API key.
+Because the token stays in the CLI's store, the official `freebuff` CLI installed
+from npm and AntiGem's bundled copy share the same account. Signing in from a
+terminal and then opening AntiGem (or the reverse) does not ask twice.
 
-## Decision
+## Why this shape
 
-The integration's account connection is **"Connect Freebuff account" with an API key created in
-the user's own Freebuff account**, verified against Freebuff before it is stored. It does not:
+Freebuff's free tier is ad-supported and enforced per account/session by the
+server (daily session admission, country/VPN checks, model availability). The
+repository has no public third-party OAuth or device-code grant; the CLI's
+sign-in *is* the supported way a user account reaches Freebuff's free engine.
+Reusing that client — rather than reimplementing its admission, model catalog or
+device-signature headers — is the only honest integration: AntiGem is not
+impersonating a different client, and every server-side rule (sessions, limits,
+ads policy) keeps applying.
 
-- scrape cookies or reuse another app's tokens,
-- call the CLI sign-in endpoints from a different client,
-- sign requests as a first-party install,
-- claim Freebuff's free-tier entitlements.
+The integration therefore **does not**:
 
-This is a real limitation of the upstream product, not a shortcut: the free, no-key tier is
-delivered to Freebuff's own applications, and there is no public API for a third-party client to
-receive it. If Freebuff later publishes an OAuth/device-code grant for embedders, the shape of
-`FreebuffPreferences` + `FreebuffClient` does not change — only the token acquisition step does.
+- scrape cookies, or copy a token out of the CLI's store into the app,
+- call the CLI's sign-in endpoints from a different client,
+- fake the CLI's device signature or user agent,
+- bypass the free-tier session limits or ad surfaces.
+
+## The CLI is part of the product
+
+`freebuff_cli/build.sh` checks out Freebuff's Apache-2.0 source at a pinned
+commit, adds `freebuff_cli/headless.ts` (the single file this fork adds), and
+bundles it for Node into `app/src/main/assets/freebuff_cli.zip`. The app unpacks
+that package into its Linux environment and runs it with the environment's Node.js.
+The LICENSE and NOTICE of the upstream project ship next to it.
+
+## BYOK (optional)
+
+An API key you create yourself at freebuff.com → Account → Developer API can still
+be pasted in Settings and used through the published SDK (`/v1/account/verify`,
+`/v1/models` and `/v1/runs` with `apiKey`). That path is the paid/key-based one
+and is not needed for the free browser sign-in above.
 
 ## Storage and lifecycle
 
-- The key is sealed with AES-256-GCM by a non-exportable Android Keystore key
-  (`FreebuffPreferences.AccountKeyStore`); SharedPreferences holds only `iv:ciphertext`.
-- The key is supplied per request to the loopback bridge; the runtime host never persists it,
-  and no log line contains it.
-- `disconnect()` deletes the sealed blob and the email; the runtime's stored run state is
-  deleted with the conversation (`DELETE /v1/sessions/{id}`).
-- A key that the Keystore can no longer open (a restored backup) is treated as "no account"
-  rather than an error loop.
-- Verification is one request; a 401/403 from Freebuff is reported as a bad key, a network
-  failure as "could not reach Freebuff", and nothing is stored until verification succeeds.
-- Concurrent connects are prevented by the settings flow awaiting the single in-flight call;
-  the runtime itself refuses a second run in the same conversation
-  (`/v1/runs` → 400 while a run is active).
+- Session token: **Freebuff CLI's own store only** (`~/.config/manicode`).
+- AntiGem stores only the account email and a signed-in flag for the Settings row.
+- `logout` in Settings runs the CLI's `logout`, which deletes the session.

@@ -1,43 +1,41 @@
 # Freebuff in AntiGem — integration notes
 
-This directory documents the Freebuff integration on branch `integration/freebuff` of
-the AntiGem repository. It is written against two upstreams:
+This directory documents the Freebuff integration on branch `integration/freebuff`
+of the AntiGem repository, built against two upstreams:
 
-| Project | Source | License | Revision analysed |
+| Project | Source | License | Revision |
 | --- | --- | --- | --- |
-| AntiGem | `github.com/Santoshkurmi/antigem` | GPL-3.0 | `master` at clone time (620 commits) |
-| Freebuff / Codebuff | `github.com/CodebuffAI/freebuff` | Apache-2.0 | `main` at clone time (13,693 commits) |
+| AntiGem | `github.com/Santoshkurmi/antigem` | GPL-3.0 | `master` at clone time |
+| Freebuff / Codebuff | `github.com/CodebuffAI/freebuff` | Apache-2.0 | `ce0f936` (pinned in `freebuff_cli/build.sh`) |
 
 ## What was built
 
-Three separately testable layers, the same split the request asked for:
+You sign in to Freebuff **in your browser**, and Freebuff's own CLI — shipped in
+the APK as a package and run on the phone's Node.js — does the rest:
 
-1. **Account** — `data/agent/freebuff/FreebuffPreferences.kt`: connect a Freebuff
-   account, seal its API key with Android Keystore, show status, disconnect.
-2. **Model provider** — `data/agent/freebuff/FreebuffClient.kt` + the runtime host's
-   catalog reader: the account's model list is fetched from Freebuff at request
-   time. There is no compiled-in model list anywhere in this integration.
-3. **Agent runtime** — `freebuff_host/` (Node, `@codebuff/sdk`) supervised by
-   `agy_ide_bridge/pkg/freebuff`, and `data/agent/freebuff/FreebuffChatBackend.kt`
-   on the Android side. The agent is the real Freebuff engine, not a chatbot
-   replacement: multi-agent orchestration, file tools, terminal, code search and
-   the SDK's streamed events all come from upstream.
+1. **Account** — Settings → Freebuff → *Sign in with Freebuff*. The CLI issues
+   Freebuff's real login URL; the browser opens it; the CLI stores the session in
+   its own credential store. AntiGem never sees the token.
+2. **Model provider** — the signed-in CLI's catalog (`/v1/models` through the
+   host). No compiled-in model list.
+3. **Agent runtime** — the CLI's own free-mode session admission and agent engine,
+   driven headlessly (`freebuff_cli/headless.ts`) and streamed as NDJSON. The host
+   (`freebuff_host/`) forwards it as SSE; the Go bridge supervises the host;
+   `FreebuffChatBackend` renders it in AntiGem's chat.
 
-See [ARCHITECTURE.md](ARCHITECTURE.md) for the data path, [AUTH.md](AUTH.md) for the
-authentication decision, [LIMITATIONS.md](LIMITATIONS.md) for what is not done or
-not verifiable here, [LICENSING.md](LICENSING.md) and
-[BUILD_AND_INSTALL.md](BUILD_AND_INSTALL.md).
+See [ARCHITECTURE.md](ARCHITECTURE.md), [AUTH.md](AUTH.md),
+[LIMITATIONS.md](LIMITATIONS.md), [BUILD_AND_INSTALL.md](BUILD_AND_INSTALL.md),
+[LICENSING.md](LICENSING.md) and [TEST_REPORT.md](TEST_REPORT.md).
 
 ## Status at a glance
 
 | Piece | State | Verified by |
 | --- | --- | --- |
-| Runtime host protocol (SSE, cancel, approvals, sessions, workspace) | Implemented | `freebuff_host` 12/12 tests |
-| Bridge supervision + proxy | Implemented | `go test`, real bridge→host→freebuff.com run |
-| Account storage (Keystore-sealed key, disconnect) | Implemented | Kotlin compile only |
-| Catalog (dynamic, no hardcoded list) | Implemented | host tests with a fake backend; live 404 recorded |
-| Chat backend (events → messages/tool cards) | Implemented | Kotlin compile only |
-| Settings UI section | **Not implemented** | — |
-| Model picker integration | **Partial**: catalog/flow exist, picker not wired | — |
-| APK build / on-device run | **Not done here** | — |
-| Freebuff free-tier model access from a third-party app | **Blocked by upstream** | See [AUTH.md](AUTH.md) and [LIMITATIONS.md](LIMITATIONS.md) |
+| Freebuff CLI package (headless build) | Implemented | built from `ce0f936`; `status` and `login` run under Node |
+| Browser sign-in | Implemented | host → CLI returns a real `freebuff.com/login?auth_code=…` URL |
+| CLI-run turns (no API key) | Implemented | host tests with a stub CLI; real turn needs an account |
+| Runtime host (SSE, cancel, sessions, workspace) | Implemented | `freebuff_host` 20/20 tests |
+| Bridge supervision + proxy | Implemented | `go test`, real bridge→host run |
+| Sign-in / install / model / effort / skills / MCP UI | Implemented | compiled by CI |
+| APK build | GitHub Actions | `.github/workflows/freebuff-apk.yml` |
+| On-device run | **Not done here** (no device, no account) | — |

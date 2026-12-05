@@ -2,88 +2,94 @@
 
 ## What runs where
 
-- **Runtime host** (`freebuff_host/`): Node.js 22+ (or Bun) inside AntiGem's Linux environment.
-  It needs `npm ci` once in that folder.
-- **Bridge** (`agy_ide_bridge/`): unchanged Go build; the new `pkg/freebuff` is compiled in.
-- **App**: the Gradle build packs the runtime: the `bundleFreebuffRuntime` task zips
-  `freebuff_host/` (sources + `node_modules`) into `assets/freebuff_host.zip`, and
-  `FreebuffRuntime.kt` unpacks it on the phone on first use. CI installs the host's dependencies
-  (`npm ci --omit=dev`) before Gradle runs.
+- **Freebuff CLI** (`freebuff_cli/`): upstream's Apache-2.0 source at a pinned
+  commit plus `headless.ts`. Built to a single Node bundle and packed into
+  `app/src/main/assets/freebuff_cli.zip`.
+- **Runtime host** (`freebuff_host/`): Node.js 22+; it spawns the CLI and exposes
+  the bridge's HTTP/SSE surface.
+- **Bridge** (`agy_ide_bridge/`): unchanged Go build; `pkg/freebuff` supervises
+  the host.
+- **App**: Gradle packs `freebuff_host.zip`; `FreebuffRuntime` unpacks both zips
+  on the phone on first use and installs Node.js from the Linux environment's
+  package repository when it is missing.
 
-## 1. Build the runtime host bundle
+## 1. Build the CLI package
+
+Needs [Bun](https://bun.sh) (the upstream CLI is a Bun workspace) and `zip`.
+
+```bash
+FREEBUFF_CLI_COMMIT=ce0f936 freebuff_cli/build.sh
+# → app/src/main/assets/freebuff_cli.zip (~1.1 MB)
+```
+
+What it does: clones `CodebuffAI/freebuff` at the pinned commit, copies
+`freebuff_cli/headless.ts` to `cli/src/antigem/headless.ts`, `bun install
+--frozen-lockfile`, regenerates the bundled agent definitions, then
+`bun build --target=node` with the same `NEXT_PUBLIC_*` defines the official
+release build uses.
+
+Try the built CLI by hand (it needs no account for `status`/`login`):
+
+```bash
+mkdir -p /tmp/fbcli && unzip -o app/src/main/assets/freebuff_cli.zip -d /tmp/fbcli
+node /tmp/fbcli/headless.js status     # {"type":"antigem_status","signedIn":false,...}
+node /tmp/fbcli/headless.js login      # prints the freebuff.com login URL, then polls
+```
+
+## 2. Run the host by hand
 
 ```bash
 cd freebuff_host
-npm ci                      # installs @codebuff/sdk@0.10.7 (Apache-2.0)
-node --test test/server.test.mjs
-```
+npm ci                       # @codebuff/sdk for the key-based path, plus the tests
+npm test                     # 20 tests
 
-Run it by hand to see the protocol (this is exactly what the bridge does):
-
-```bash
 node src/index.mjs --port 8765 --token "$(openssl rand -hex 24)" \
   --workspace /path/to/projects \
-  --state-dir ~/.antigem_freebuff/sessions
-
-curl -s -X POST -H "x-antigem-token: <same token>" \
-  -H 'content-type: application/json' -d '{"apiKey":"YOUR_KEY"}' \
-  http://127.0.0.1:8765/v1/models
+  --state-dir "$HOME/.antigem_freebuff/sessions" \
+  --cli-dir /tmp/fbcli
 ```
 
-On the phone nothing is downloaded: the host comes from the APK, and the app installs Node.js
-itself (`apt-get install nodejs` in its Linux environment) the first time the runtime is needed.
+```bash
+curl -s -H "x-antigem-token: <token>" http://127.0.0.1:8765/v1/auth/status
+curl -s -H "x-antigem-token: <token>" -H 'content-type: application/json' \
+  -d '{}' http://127.0.0.1:8765/v1/auth/login
+# {"url":"https://freebuff.com/login?auth_code=…","expiresAt":…,"running":true}
+```
 
-## 2. Build the bridge
+A run with no `apiKey` uses the CLI:
+
+```bash
+curl -N -H "x-antigem-token: <token>" -H 'content-type: application/json' \
+  -d '{"sessionId":"chat-1","prompt":"list the files here","cwd":"/path/to/projects/project"}' \
+  http://127.0.0.1:8765/v1/runs
+```
+
+## 3. Build the bridge
 
 ```bash
 cd agy_ide_bridge
-go vet ./... && go test ./pkg/freebuff/ && go build -o antigem-bridge .
+go vet ./pkg/freebuff/ && go test ./pkg/freebuff/ && go build -o antigem-bridge .
 ```
 
-`version.json` is copied into `agy_ide_bridge/pkg/buildinfo/` by the Gradle build; copy it there
-yourself for a standalone `go build` (it is git-ignored).
+## 4. Build the APK (GitHub Actions)
 
-The app starts the bridge with the Freebuff routes always on. To turn them off:
-`--no-freebuff`. To point at an extracted host: `--freebuff-host /path/to/freebuff_host`, and to
-choose the runtime: `--freebuff-node bun`.
+The APK is built by `.github/workflows/freebuff-apk.yml` on every push to
+`main` / `integration/freebuff` and on `workflow_dispatch`. It runs the bridge
+and host tests, installs Bun, runs `freebuff_cli/build.sh`, and then
+`:app:assembleDebug`. The artifact is `antigem-freebuff-debug-apk` (Actions →
+the run → Artifacts), and a `v*` tag also attaches it to a Release.
 
-## 3. The host inside the app
+The workflow needs no Freebuff credentials: building the CLI and the APK never
+signs in.
 
-Automatic: `app/build.gradle.kts` bundles `freebuff_host.zip` from `freebuff_host/` (sources +
-`node_modules`), `FreebuffRuntime.kt` unpacks it to `files/freebuff/host` (stamped with the build's
-version name), and `LocalServerManager.resolveServerCommand` starts the bridge with
-`--freebuff-host files/freebuff/host` (plus `--freebuff-node $PREFIX/bin/node` when it exists).
-The host's own state, skills and MCP file live in `~/.antigem_freebuff/`.
+## 5. Install on the phone
 
-After an install the bridge is restarted once so it picks up the flag; then the app answers
-`GET /api/freebuff/status` with `{"available":true,...}`.
-
-## 4. Build the app
-
-```bash
-export JAVA_HOME=/path/to/jdk17
-export ANDROID_HOME=/path/to/android-sdk
-./gradlew :app:compileDebugKotlin      # then assembleDebug / the flavour you ship
-```
-
-Requires ≥8 GB free RAM for the Kotlin compile; 4 GB is not enough (the compiler daemon is
-killed, which is what happened in this environment).
-
-## 5. Verify the installation on the device
-
-1. `GET /api/freebuff/status` → `available: true`, then `running: true` after the first call.
-2. Settings → Freebuff: install the runtime if it is not there, connect the account and confirm
-   the catalog is non-empty.
-3. Send a task; watch `agent_event` frames arrive as tool cards.
-4. Stop mid-turn; confirm `run_finished {cancelled:true}` and that the previous run state was
-   kept.
-5. Kill the app; reopen; confirm the runtime restarts on the next request (the bridge restarts it
-   lazily) and the conversation's transcript is still there.
-
-## Environment quirks found here
-
-- Gradle 9.6.1 + JDK 17 works; the wrapper downloads Gradle and the SDK platform itself.
-- `:app:compileDebugKotlin` depends on `:app:buildAgyIdeBridge`, so `go` must be on `PATH` for
-  any app build.
-- `version.json` must exist in `agy_ide_bridge/pkg/buildinfo/` (the Gradle task `syncBridgeVersion`
-  writes it).
+1. Install the APK.
+2. Settings → Linux environment: install it if it is not there yet (Termux
+   bootstrap; this is where Node.js comes from).
+3. Settings → Agents: enable Freebuff.
+4. Settings → Freebuff → **Install runtime** (unpacks the host and the CLI, then
+   `apt-get install nodejs` once).
+5. Settings → Freebuff → **Sign in with Freebuff**: the browser opens
+   freebuff.com; approve the sign-in; the app reports the account email.
+6. Open a Freebuff chat and send a message.

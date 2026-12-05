@@ -101,6 +101,17 @@ jobs:
 
       # The app compiles against API 37.1 and needs build-tools 36; let the SDK
       # manager install them if the runner image does not have them yet.
+      # The Freebuff CLI package: the official Apache-2.0 source at a pinned
+      # commit plus this repo's headless entry, bundled for Node into the APK's
+      # assets. Its browser sign-in is what the app's Freebuff account uses.
+      - name: Set up Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.5
+
+      - name: Build the Freebuff CLI package
+        run: bash freebuff_cli/build.sh
+
       - name: Install SDK packages
         run: |
           yes | "${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager" \

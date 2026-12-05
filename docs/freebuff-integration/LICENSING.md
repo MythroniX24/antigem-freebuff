@@ -16,10 +16,15 @@ Freebuff notices retained.
 
 - `freebuff_host/NOTICE` reproduces Freebuff's `NOTICE` and states what the host is and what was
   changed (a new transport and agent-request layer around the unmodified SDK).
+- `freebuff_cli/` carries Freebuff's `LICENSE` and `NOTICE` plus a statement of changes
+  (`freebuff_cli/NOTICE.md`): the only added file is `headless.ts`; the CLI is otherwise built
+  unmodified from the pinned upstream commit. That bundle is redistributed inside the APK
+  (`assets/freebuff_cli.zip`), so these notices ship with the app.
 - `freebuff_host/package.json` declares `GPL-3.0-or-later` for the host code itself (it is part of
   AntiGem) and depends on the Apache-2.0 SDK.
-- No Freebuff source file was copied into AntiGem. The runtime is consumed as the published npm
-  package, installed by the user's environment, so upstream copyright headers stay intact.
+- No Freebuff source file is copied into AntiGem except the new `freebuff_cli/headless.ts`. The
+  CLI is built from a checkout at build time (CI), and the SDK is consumed as the published npm
+  package, so upstream copyright headers stay intact.
 - No credentials, cookies, API keys or `~/.config/manicode` content is bundled or committed.
 - Model names, badges and prices are fetched at runtime from Freebuff, never baked into the app.
 
@@ -28,8 +33,9 @@ Freebuff notices retained.
 1. Ship `freebuff_host/`'s `LICENSE` (GPL-3.0, inherited from AntiGem) and `NOTICE`
    (Codebuff attribution) inside the app or its download page.
 2. Publish the modified AntiGem source for the exact tag you release (GPLv3 §6).
-3. Do not advertise Freebuff's free tier as included: the integration uses the user's own
-   Freebuff API key, and Freebuff's own terms govern that account.
+3. Freebuff's free tier belongs to the user's own account: the integration signs that account in
+   through Freebuff's own browser flow and keeps the session in the CLI's own store. Do not
+   describe it as an API-level entitlement, and keep Freebuff's terms for that account.
 4. If you later bundle the `@codebuff/sdk` tarball into the APK, include its `LICENSE` and
    `NOTICE` alongside it. Installing it at runtime from the npm registry avoids the question but
    requires network access on first use.

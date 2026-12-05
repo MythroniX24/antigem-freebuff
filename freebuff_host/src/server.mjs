@@ -5,18 +5,28 @@
  *
  * Routes (all require `x-antigem-token` except /health):
  *   GET  /health
- *   POST /v1/account/verify       {apiKey} -> {email,id}
- *   POST /v1/models               {apiKey} -> {source,models,refreshAt}
- *   POST /v1/runs                 {sessionId,prompt,agent,model,cwd,apiKey} -> SSE
+ *   GET  /v1/auth/status          -> {installed,signedIn,user} (the Freebuff CLI)
+ *   POST /v1/auth/login           -> {url} browser sign-in for the CLI
+ *   GET  /v1/auth/login/status    -> {running,signedIn,user,error}
+ *   POST /v1/auth/logout
+ *   POST /v1/account/verify       {apiKey} -> {email,id} (optional BYOK key)
+ *   POST /v1/models               {apiKey?} -> {source,models,refreshAt}
+ *   POST /v1/runs                 {sessionId,prompt,model,cwd,effort} -> SSE
  *   POST /v1/runs/:id/cancel
  *   POST /v1/approvals/:id        {decision:"allow"|"deny"}
  *   GET  /v1/sessions
  *   DELETE /v1/sessions/:id
+ *
+ * A run and the model catalog do not need an API key: when none is supplied
+ * the host drives the installed Freebuff CLI, which signs in through the
+ * browser and opens the free session itself. A supplied key keeps the
+ * previous key-based path (the published SDK) available.
  */
 import http from 'node:http'
 import { timingSafeEqual } from 'node:crypto'
 
 import { fetchCatalog, verifyAccount } from './catalog.mjs'
+import { createCli } from './cli.mjs'
 import { AuthError, HostError, RequestError } from './errors.mjs'
 import { Approvals } from './approvals.mjs'
 import { SessionStore } from './sessions.mjs'
@@ -36,7 +46,10 @@ export const EFFORTS = ['lite', 'normal', 'max']
  * @param {string} [options.skillsDir] folder of <name>/SKILL.md the agent may load
  * @param {string} [options.mcpFile] the user's mcp.json (same shape as Claude Code's)
  * @param {string} [options.defaultAgent]
- * @param {(req: any) => Promise<object>} [options.runner] test seam: the real SDK runner by default
+ * @param {string} [options.cliDir] the installed Freebuff CLI (headless.js lives here)
+ * @param {string} [options.cliNode] node binary for the CLI (default: this process's)
+ * @param {(req: any) => Promise<object>} [options.runner] test seam: the key-based SDK runner by default
+ * @param {(req: any) => Promise<object>} [options.cliRunner] test seam: the CLI runner
  * @param {number} [options.maxBodyBytes]
  */
 export function createServer(options) {
@@ -48,10 +61,13 @@ export function createServer(options) {
     skillsDir = '',
     mcpFile = '',
     defaultAgent = 'codebuff/base@0.0.16',
+    cliDir = '',
+    cliNode = '',
     maxBodyBytes = 4 * 1024 * 1024,
   } = options
   if (!token) throw new Error('A host token is required')
 
+  const cli = createCli({ dir: cliDir, node: cliNode || process.execPath, stateDir })
   const sessions = new SessionStore(stateDir)
   const approvals = new Approvals()
   /** @type {Map<string, {controller: AbortController, approvals: Approvals}>} */
@@ -86,6 +102,22 @@ export function createServer(options) {
       return sendJson(res, 401, { error: 'Unauthorized.', code: 'unauthorized' })
     }
 
+    if (route === '/v1/auth/status' && req.method === 'GET') {
+      return sendJson(res, 200, { ...(await cli.status()), cliInstalled: cli.available() })
+    }
+
+    if (route === '/v1/auth/login' && req.method === 'POST') {
+      return sendJson(res, 200, await cli.startLogin())
+    }
+
+    if (route === '/v1/auth/login/status' && req.method === 'GET') {
+      return sendJson(res, 200, cli.loginStatus())
+    }
+
+    if (route === '/v1/auth/logout' && req.method === 'POST') {
+      return sendJson(res, 200, await cli.logout())
+    }
+
     if (route === '/v1/account/verify' && req.method === 'POST') {
       const body = await readJson(req, maxBodyBytes)
       const account = await verifyAccount(apiBase, requireKey(body))
@@ -94,6 +126,11 @@ export function createServer(options) {
 
     if (route === '/v1/models' && req.method === 'POST') {
       const body = await readJson(req, maxBodyBytes)
+      if (!hasKey(body)) {
+        // No API key: the signed-in Freebuff CLI's own model catalog.
+        const list = await cli.models()
+        return sendJson(res, 200, { ...list, supportsModelSelection: true })
+      }
       const catalog = await fetchCatalog(apiBase, requireKey(body))
       return sendJson(res, 200, {
         ...catalog,
@@ -135,7 +172,10 @@ export function createServer(options) {
 
     const sessionMatch = route.match(/^\/v1\/sessions\/([^/]+)$/)
     if (sessionMatch && req.method === 'DELETE') {
-      await sessions.delete(decodeURIComponent(sessionMatch[1]))
+      const id = decodeURIComponent(sessionMatch[1])
+      await sessions.delete(id)
+      // The CLI keeps its own run state per conversation: drop it too.
+      await cli.deleteSession(id)
       return sendJson(res, 200, { deleted: true })
     }
 
@@ -148,7 +188,8 @@ export function createServer(options) {
    * @param {any} body
    */
   async function streamRun(req, res, body) {
-    const apiKey = requireKey(body)
+    const cliTurn = !hasKey(body)
+    const apiKey = cliTurn ? '' : requireKey(body)
     const sessionId = typeof body?.sessionId === 'string' ? body.sessionId : ''
     if (!sessionId) throw new RequestError('A sessionId is required.')
     const prompt = typeof body?.prompt === 'string' ? body.prompt.trim() : ''
@@ -183,6 +224,41 @@ export function createServer(options) {
       'x-accel-buffering': 'no',
     })
     writeEvent(res, 'run_started', { sessionId, agent, model: model ?? null, cwd })
+
+    if (cliTurn) {
+      // The installed Freebuff CLI owns the turn: its own browser session, its
+      // own model catalog and its own free-mode admission.
+      try {
+        const cliRunner = options.cliRunner ?? ((runRequest) => cli.run(runRequest))
+        const result = await cliRunner({
+          sessionId,
+          cwd,
+          prompt,
+          model,
+          effort: costMode,
+          signal: controller.signal,
+          emit: (event) => writeEvent(res, 'agent_event', event),
+        })
+        writeEvent(res, 'run_finished', {
+          cancelled: controller.signal.aborted,
+          output: result?.output?.message ?? null,
+        })
+      } catch (error) {
+        if (controller.signal.aborted) {
+          writeEvent(res, 'run_finished', { cancelled: true, output: null })
+        } else {
+          writeEvent(res, 'run_error', {
+            message: error instanceof Error ? error.message : String(error),
+            code: error instanceof HostError ? error.code : 'run_failed',
+          })
+        }
+      } finally {
+        runApprovals.denyAll()
+        activeRuns.delete(sessionId)
+        res.end()
+      }
+      return
+    }
 
     /** @type {any} */
     let finalState = null
@@ -319,6 +395,12 @@ function authorized(req, token) {
   const a = Buffer.from(given)
   const b = Buffer.from(token)
   return a.length === b.length && timingSafeEqual(a, b)
+}
+
+/** @param {any} body */
+function hasKey(body) {
+  const key = body?.apiKey ?? body?.api_key
+  return typeof key === 'string' && key.trim() !== ''
 }
 
 /** @param {any} body */
