@@ -94,6 +94,7 @@ class FreebuffClient(private val bridge: AgyBridgeService = AgyBridgeService.ins
             signedIn = o.bool("signedIn"),
             email = user?.string("email"),
             name = user?.string("name"),
+            version = o.string("version"),
             error = o.string("error")
         )
     }
@@ -278,6 +279,7 @@ data class FreebuffAuth(
     val signedIn: Boolean = false,
     val email: String? = null,
     val name: String? = null,
+    val version: String? = null,
     val error: String? = null
 )
 

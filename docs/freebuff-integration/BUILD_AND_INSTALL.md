@@ -1,5 +1,20 @@
 # Build and install
 
+## CLI updates
+
+The Freebuff CLI is pinned to a commit in `freebuff_cli/build.sh`
+(`FREEBUFF_COMMIT`). To pick up an upstream update:
+
+1. Edit `FREEBUFF_COMMIT` in `freebuff_cli/build.sh`.
+2. Run `freebuff_cli/build.sh` locally to regenerate `freebuff_cli.zip`.
+3. Bump the app version and rebuild the APK (the runtime + CLI are version-stamped,
+   so an app update replaces both on the phone).
+4. On the phone, Settings → Freebuff → "Reinstall / update runtime" pulls the
+   bundled versions immediately (no app update needed for the host, but the CLI
+   zip must already be in the APK's assets).
+
+The CLI reports its own version in `status` (shown as "CLI version" in Settings).
+
 ## What runs where
 
 - **Freebuff CLI** (`freebuff_cli/`): upstream's Apache-2.0 source at a pinned

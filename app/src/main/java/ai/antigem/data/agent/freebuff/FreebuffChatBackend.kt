@@ -96,6 +96,9 @@ class FreebuffChatBackend(
     private val _runtime = MutableStateFlow<FreebuffStatus?>(null)
     /** The bridge's report on the Freebuff runtime (installed, running, error). */
     val runtime: StateFlow<FreebuffStatus?> = _runtime.asStateFlow()
+    private val _cliVersion = MutableStateFlow<String?>(null)
+    /** The installed Freebuff CLI's own version string, when it reports one. */
+    val cliVersion: StateFlow<String?> = _cliVersion.asStateFlow()
 
     /** The "/" commands this chat answers itself (they never reach the model). */
     private val _slashCommands = MutableStateFlow(BUILTIN_COMMANDS)
@@ -234,6 +237,7 @@ class FreebuffChatBackend(
             if (status.installed) {
                 if (status.signedIn) prefs.setSignedIn(status.email) else prefs.disconnect()
             }
+            _cliVersion.value = status.version
         }
 
     /** Signs out: the CLI deletes its stored credentials. */
@@ -675,6 +679,90 @@ class FreebuffChatBackend(
 
     override fun onAppForegrounded() {
         backendScope.launch { if (_runtime.value?.running != true) refreshRuntime() }
+    }
+
+    /** One step of the on-phone self-test, shown in Settings → Freebuff. */
+    data class FreebuffSelfTestStep(
+        val name: String,
+        val ok: Boolean,
+        val detail: String
+    )
+
+    /** Runs every check the user can run on this phone without leaving the app. */
+    suspend fun runSelfTest(): Pair<List<FreebuffSelfTestStep>, String> {
+        val steps = mutableListOf<FreebuffSelfTestStep>()
+        val log = StringBuilder()
+        fun record(name: String, ok: Boolean, detail: String) {
+            steps += FreebuffSelfTestStep(name, ok, detail)
+            log.appendLine("[$name] ${if (ok) "PASS" else "FAIL"}: $detail")
+        }
+
+        val cliInstalled = FreebuffRuntime.isCliInstalled(application)
+        record(
+            "CLI package",
+            cliInstalled,
+            if (cliInstalled) FreebuffRuntime.cliDir(application).absolutePath + "/headless.js"
+            else "not installed — tap \"Install runtime\""
+        )
+
+        val nodeBinary = FreebuffRuntime.nodeBinary(application)
+        val node = nodeBinary.isFile
+        record(
+            "Node.js",
+            node,
+            if (node) nodeBinary.absolutePath else "missing — install the Linux environment first"
+        )
+
+        val status = runCatching { client.status() }.getOrNull()
+        val hostOk = status != null && status.running
+        record(
+            "Host reachability",
+            hostOk,
+            status?.let {
+                if (it.running) "running on port ${it.port}" else (it.error ?: "not running")
+            } ?: "unreachable"
+        )
+
+        val auth = runCatching { client.authStatus() }.getOrNull()
+        val signedIn = auth?.signedIn == true
+        record(
+            "Sign-in",
+            signedIn,
+            auth?.email ?: (auth?.error ?: "not signed in")
+        )
+
+        if (signedIn) {
+            val sessionId = "selftest-" + System.currentTimeMillis()
+            var text = ""
+            var failed: String? = null
+            try {
+                client.run(
+                    sessionId = sessionId,
+                    prompt = "Reply with exactly: OK",
+                    model = null,
+                    workspace = prefs.workspace.value.ifBlank { "" },
+                    effort = null
+                ).collect { event ->
+                    when (event) {
+                        is FreebuffEvent.Agent -> {
+                            val payload = event.payload
+                            if (payload.string("type") == "text") text += (payload.string("text") ?: "")
+                        }
+                        is FreebuffEvent.Failed -> failed = event.message
+                        else -> Unit
+                    }
+                }
+            } catch (e: Exception) {
+                failed = e.message
+            }
+            val turnOk = failed == null && text.isNotBlank()
+            record("Test turn", turnOk, failed ?: text.trim().take(80).ifBlank { "no output" })
+            runCatching { client.deleteSession(sessionId) }
+        } else {
+            record("Test turn", false, "skipped (not signed in)")
+        }
+
+        return steps to log.toString()
     }
 
     /** The folder a fresh chat works in (shown by the agent sheet). */

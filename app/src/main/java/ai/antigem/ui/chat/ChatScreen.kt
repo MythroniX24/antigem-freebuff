@@ -1192,7 +1192,12 @@ fun ChatScreen(
             isClaudeChat -> claudeBackend.refreshInfoForChat()
             isCodexChat -> codexBackend.refreshSkills(force = false)
             isOpenCodeChat -> openCodeBackend.refreshSlashCommands()
-            isFreebuffChat -> viewModel.freebuffBackend.refreshSkills()
+            isFreebuffChat -> {
+                viewModel.freebuffBackend.refreshSkills()
+                if (viewModel.freebuffBackend.availableModels.value.isEmpty() && viewModel.freebuffBackend.prefs.connected.value) {
+                    viewModel.freebuffBackend.refreshModels()
+                }
+            }
             isLocalChat || isDshChat -> {}
             // Antigravity's list is the chat's own (read again only when the chat, its folder or model changed)
             systemConnectionState.isHubOnline -> ai.antigem.data.remote.SlashCommandsCache.getCommands(agyHubUrl)

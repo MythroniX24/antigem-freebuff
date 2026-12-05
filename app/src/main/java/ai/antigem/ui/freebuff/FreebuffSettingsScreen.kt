@@ -56,6 +56,7 @@ fun FreebuffSettingsScreen(backend: FreebuffChatBackend, modifier: Modifier = Mo
     val scope = rememberCoroutineScope()
     val connected by backend.prefs.connected.collectAsState()
     val email by backend.prefs.email.collectAsState()
+    val cliVersion by backend.cliVersion.collectAsState()
     val runtime by backend.runtime.collectAsState()
     val models by backend.availableModels.collectAsState()
     val selected by backend.selectedModelId.collectAsState()
@@ -75,6 +76,11 @@ fun FreebuffSettingsScreen(backend: FreebuffChatBackend, modifier: Modifier = Mo
         )
     }
     var mcpMessage by remember { mutableStateOf<String?>(null) }
+
+    var selfTestSteps by remember { mutableStateOf<List<ai.antigem.data.agent.freebuff.FreebuffChatBackend.FreebuffSelfTestStep>>(emptyList()) }
+    var selfTestLog by remember { mutableStateOf<String?>(null) }
+    var selfTestBusy by remember { mutableStateOf(false) }
+    val clipboard = androidx.compose.ui.platform.LocalClipboardManager.current
 
     // While a browser sign-in is open, ask the CLI how it went.
     LaunchedEffect(signInUrl) {
@@ -125,12 +131,13 @@ fun FreebuffSettingsScreen(backend: FreebuffChatBackend, modifier: Modifier = Mo
                         " • " + (if (node) "Node.js: installed" else "Node.js: not installed"),
                     fontSize = 12.sp
                 )
+                cliVersion?.takeIf { it.isNotBlank() }?.let { Text("CLI version: $it", fontSize = 11.5.sp) }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     TextButton(
                         enabled = !installState.busy,
                         onClick = { scope.launch { backend.prepareRuntime(force = true) } }
-                    ) { Text(if (installState.busy) "Installing…" else if (installed && cliInstalled && node) "Reinstall runtime" else "Install runtime") }
-                    TextButton(onClick = { scope.launch { backend.refreshRuntime() } }) { Text("Check again") }
+                    ) { Text(if (installState.busy) "Installing…" else if (installed && cliInstalled && node) "Reinstall / update runtime" else "Install runtime") }
+                    TextButton(onClick = { scope.launch { backend.refreshRuntime(); backend.refreshAccount() } }) { Text("Check again") }
                 }
                 installState.message?.let { Text(it, fontSize = 12.sp) }
             }
@@ -301,6 +308,62 @@ fun FreebuffSettingsScreen(backend: FreebuffChatBackend, modifier: Modifier = Mo
                     TextButton(onClick = { scope.launch { backend.refreshSkills() } }) { Text("Reload skills") }
                 }
                 mcpMessage?.let { Text(it, fontSize = 12.sp) }
+            }
+        }
+
+        // ---- self-test ----------------------------------------------------------------------------------------
+        Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)) {
+            Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text("Self-test", fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                Text(
+                    "Runs five checks on this phone: the CLI package, Node.js, the host, the sign-in and one tiny turn. " +
+                        "Use it after installing or signing in to confirm everything works.",
+                    fontSize = 12.sp
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    TextButton(
+                        enabled = !selfTestBusy && !installState.busy,
+                        onClick = {
+                            selfTestBusy = true
+                            scope.launch {
+                                val (steps, log) = backend.runSelfTest()
+                                selfTestSteps = steps
+                                selfTestLog = log
+                                selfTestBusy = false
+                            }
+                        }
+                    ) { Text(if (selfTestBusy) "Running…" else "Run self-test") }
+                    selfTestLog?.let { log ->
+                        TextButton(onClick = {
+                            clipboard.setText(androidx.compose.ui.text.AnnotatedString(log))
+                            message = "Copied the self-test log."
+                        }) { Text("Copy log") }
+                    }
+                }
+                selfTestSteps.forEach { step ->
+                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                        Text(
+                            if (step.ok) "✓" else "✗",
+                            fontSize = 13.sp,
+                            color = if (step.ok) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error,
+                            modifier = Modifier.padding(end = 6.dp)
+                        )
+                        Column(Modifier.weight(1f)) {
+                            Text(step.name, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                            Text(step.detail, fontSize = 11.5.sp)
+                        }
+                    }
+                }
+                selfTestLog?.let { log ->
+                    Text(
+                        log,
+                        fontSize = 10.5.sp,
+                        fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = 4.dp)
+                    )
+                }
             }
         }
 
