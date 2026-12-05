@@ -1885,7 +1885,7 @@ object JarvisController {
                 if (chosen.isNotEmpty() && chosen !in levels) return "This chat's model supports these efforts: ${levels.joinToString()} (or default)."
                 b.selectEffort(chosen)
             }
-            AgentKind.AGY, AgentKind.OPENCODE, AgentKind.LOCAL -> return effortLevelsFor(kind, null).exceptionOrNull()?.message
+            AgentKind.AGY, AgentKind.OPENCODE, AgentKind.LOCAL, AgentKind.FREEBUFF -> return effortLevelsFor(kind, null).exceptionOrNull()?.message
         }
         return null
     }
@@ -1925,6 +1925,8 @@ object JarvisController {
                 JarvisTasks.dshBackendOf(id) != null -> JarvisTasks.dshBackendOf(id)!!.selectModel(modelId)
                 else -> vm.dshBackend.switchModelOf(id, modelId).getOrThrow()
             }
+            AgentKind.FREEBUFF -> if (vm.currentConversation.value?.id == id) vm.freebuffBackend.selectModel(modelId)
+                else return
         }
     }
 
@@ -1949,6 +1951,7 @@ object JarvisController {
             AgentKind.CODEX -> vm.codexBackend.interrupt(id).fold({ "Stopped." }, { "Could not stop: ${it.message}" })
             AgentKind.LOCAL -> { if (vm.currentConversation.value?.id == id) vm.localBackend.stopStreaming(); "Stopped." }
             AgentKind.DSH -> vm.dshBackend.interrupt(id).fold({ "Stopped." }, { "Could not stop: ${it.message}" })
+            AgentKind.FREEBUFF -> { if (vm.currentConversation.value?.id == id) vm.freebuffBackend.stopStreaming(); "Stopped." }
         }
     }
 

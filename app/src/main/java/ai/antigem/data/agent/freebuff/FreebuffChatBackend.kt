@@ -65,7 +65,7 @@ class FreebuffChatBackend(
     // --- the shapes the chat screen's per-agent plumbing reads (Freebuff has no quotas or queued messages) ---
 
     /** The models on offer (same list as [availableModels]; the model sheet reads this name for some agents). */
-    val enabledModels: StateFlow<List<AiModel>> = _availableModels.asStateFlow()
+    val enabledModels: StateFlow<List<AiModel>> get() = _availableModels.asStateFlow()
     private val _quotas = MutableStateFlow<List<ai.antigem.domain.model.ModelQuota>>(emptyList())
     val quotas: StateFlow<List<ai.antigem.domain.model.ModelQuota>> = _quotas.asStateFlow()
     /** Freebuff runs one turn per chat: the chat counts as running while its turn streams. */

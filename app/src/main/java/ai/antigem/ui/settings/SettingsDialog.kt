@@ -368,6 +368,8 @@ fun SettingsDialog(
     /** Opens on this Codex page (e.g. Account & CLI from an Install button). */
     initialCodexPage: ai.antigem.ui.codex.CodexSettingsPage? = null,
     dsh: ai.antigem.data.agent.dsh.DshChatBackend? = null,
+    /** Freebuff's account, runtime and models (null: the agent is off). */
+    freebuff: ai.antigem.data.agent.freebuff.FreebuffChatBackend? = null,
     /** Opens on this DeepSeek Harness page (e.g. Install from the chat's setup card). */
     initialDshPage: ai.antigem.ui.dsh.DshSettingsPage? = null,
     /** Antigravity's status and Google account, for its Account & CLI page (null: Antigravity is off). */
@@ -610,6 +612,7 @@ fun SettingsDialog(
                         openCode = openCode,
                         codex = codex,
                         dsh = dsh,
+                        freebuff = freebuff,
                         onNavigate = { currentSection = it }
                     )
 
