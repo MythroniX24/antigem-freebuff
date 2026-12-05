@@ -24,12 +24,17 @@ import { resolveWorkspace } from './workspace.mjs'
 
 export const HOST_VERSION = '0.1.0'
 
+/** The effort levels the app may ask for (the SDK's cost modes). */
+export const EFFORTS = ['lite', 'normal', 'max']
+
 /**
  * @param {object} options
  * @param {string} options.token required `x-antigem-token`
  * @param {string} options.apiBase Freebuff backend base URL
  * @param {string[]} options.workspaceRoots absolute project roots the agent may run in
  * @param {string} options.stateDir where session RunStates live
+ * @param {string} [options.skillsDir] folder of <name>/SKILL.md the agent may load
+ * @param {string} [options.mcpFile] the user's mcp.json (same shape as Claude Code's)
  * @param {string} [options.defaultAgent]
  * @param {(req: any) => Promise<object>} [options.runner] test seam: the real SDK runner by default
  * @param {number} [options.maxBodyBytes]
@@ -40,6 +45,8 @@ export function createServer(options) {
     apiBase,
     workspaceRoots,
     stateDir,
+    skillsDir = '',
+    mcpFile = '',
     defaultAgent = 'codebuff/base@0.0.16',
     maxBodyBytes = 4 * 1024 * 1024,
   } = options
@@ -154,6 +161,13 @@ export function createServer(options) {
     const model = typeof body?.model === 'string' && body.model ? body.model : undefined
     const agent = typeof body?.agent === 'string' && body.agent ? body.agent : defaultAgent
 
+    // lite | normal | max: the engine's own cost mode for this turn.
+    const effort = typeof body?.effort === 'string' ? body.effort : ''
+    const costMode = EFFORTS.includes(effort) ? effort : undefined
+    // A broken mcp.json must fail the turn, not the server: the user can fix
+    // the file and send again.
+    const mcpServers = await loadMcpServers(mcpFile)
+
     const previousRun = await sessions.load(sessionId)
     const controller = new AbortController()
     const runApprovals = new Approvals()
@@ -180,6 +194,10 @@ export function createServer(options) {
         prompt,
         agent,
         model,
+        effort,
+        costMode,
+        skillsDir,
+        mcpServers,
         previousRun,
         signal: controller.signal,
         emit: (event) => writeEvent(res, 'agent_event', event),
@@ -223,6 +241,32 @@ export function createServer(options) {
   })
 
   return server
+}
+
+/**
+ * The user's MCP servers, from the standard `{"mcpServers": {…}}` file. No
+ * file means no MCP servers; a malformed one is an error the turn reports.
+ * @param {string} mcpFile
+ */
+async function loadMcpServers(mcpFile) {
+  if (!mcpFile) return null
+  let raw
+  try {
+    raw = await (await import('node:fs/promises')).readFile(mcpFile, 'utf8')
+  } catch (error) {
+    if (error && error.code === 'ENOENT') return null
+    throw new RequestError(`Cannot read ${mcpFile}: ${error instanceof Error ? error.message : error}`)
+  }
+  if (!raw.trim()) return null
+  let parsed
+  try {
+    parsed = JSON.parse(raw)
+  } catch {
+    throw new RequestError(`${mcpFile} is not valid JSON.`)
+  }
+  const servers = parsed?.mcpServers
+  if (!servers || typeof servers !== 'object') return null
+  return Object.keys(servers).length > 0 ? servers : null
 }
 
 /** The SDK is loaded lazily so `--help` and the tests need no native setup. */

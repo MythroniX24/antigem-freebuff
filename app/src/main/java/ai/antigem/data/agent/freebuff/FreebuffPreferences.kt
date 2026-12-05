@@ -48,6 +48,10 @@ class FreebuffPreferences private constructor(context: Context) {
     /** The folder the Freebuff agent works in ("" = the bridge's default project folder). */
     val workspace: StateFlow<String> = _workspace.asStateFlow()
 
+    private val _effort = MutableStateFlow(prefs.getString(KEY_EFFORT, "") ?: "")
+    /** How much the engine spends on a turn: "lite", "normal", "max", or "" for its own default. */
+    val effort: StateFlow<String> = _effort.asStateFlow()
+
     /** The stored API key, or null when no account is connected. */
     fun apiKey(): String? {
         val sealed = prefs.getString(KEY_API_KEY, null) ?: return null
@@ -81,6 +85,13 @@ class FreebuffPreferences private constructor(context: Context) {
     fun setWorkspace(path: String) {
         prefs.edit().putString(KEY_WORKSPACE, path).apply()
         _workspace.value = path
+    }
+
+    /** One of [EFFORTS], or "" to leave the effort to the engine. */
+    fun setEffort(value: String) {
+        val cleaned = value.trim().lowercase().takeIf { it in EFFORTS } ?: ""
+        prefs.edit().putString(KEY_EFFORT, cleaned).apply()
+        _effort.value = cleaned
     }
 
     private class AccountKeyStore {
@@ -145,11 +156,22 @@ class FreebuffPreferences private constructor(context: Context) {
         private const val KEY_EMAIL = "account_email"
         private const val KEY_MODEL = "selected_model"
         private const val KEY_WORKSPACE = "workspace"
+        private const val KEY_EFFORT = "effort"
+        /** The effort levels the runtime host accepts (its cost modes). */
+        val EFFORTS = listOf("lite", "normal", "max")
         private const val KEYSTORE = "AndroidKeyStore"
         private const val ALIAS = "antigem_freebuff_account"
         private const val TRANSFORMATION = "AES/GCM/NoPadding"
 
         @Volatile private var instance: FreebuffPreferences? = null
+
+        /** What the settings page shows for the chosen effort. */
+        fun effortLabel(value: String): String = when (value) {
+            "lite" -> "Lite"
+            "normal" -> "Normal"
+            "max" -> "Max"
+            else -> "Default"
+        }
 
         fun get(context: Context): FreebuffPreferences =
             instance ?: synchronized(this) {

@@ -71,6 +71,8 @@ let workspace
 let stateDir
 let host
 let baseUrl
+/** What the runner stub was handed, so a test can check the turn's options. */
+const seen = []
 
 before(async () => {
   backend = await startFakeBackend()
@@ -78,12 +80,23 @@ before(async () => {
   workspace = path.join(root, 'project')
   stateDir = path.join(root, 'state')
   fs.mkdirSync(workspace, { recursive: true })
+  const skillsDir = path.join(root, 'skills')
+  fs.mkdirSync(path.join(skillsDir, 'review'), { recursive: true })
+  fs.writeFileSync(path.join(skillsDir, 'review', 'SKILL.md'), '# Review\n')
+  const mcpFile = path.join(root, 'mcp.json')
+  fs.writeFileSync(
+    mcpFile,
+    JSON.stringify({ mcpServers: { fs: { command: 'node', args: ['server.js'] } } }),
+  )
   host = createServer({
     token: TOKEN,
     apiBase: `http://127.0.0.1:${backend.address().port}`,
     workspaceRoots: [workspace],
     stateDir,
+    skillsDir,
+    mcpFile,
     runner: async (req) => {
+      seen.push({ costMode: req.costMode, skillsDir: req.skillsDir, mcpServers: req.mcpServers })
       req.emit({ type: 'start', messageHistoryLength: 0 })
       req.emit({ type: 'text', text: 'working' })
       if (req.prompt === 'approve me') {
@@ -182,6 +195,35 @@ test('the next turn continues from the stored run state', async () => {
   const events = readSse(await response.text())
   const state = events.find((e) => e.event === 'run_state')?.data.state
   assert.deepEqual(state.echo, { output: 'done:first', echo: null })
+})
+
+test('a turn carries the chosen effort, skills folder and MCP servers', async () => {
+  const response = await post('/v1/runs', {
+    apiKey: 'good-key',
+    sessionId: 'conv-options',
+    prompt: 'options',
+    cwd: workspace,
+    effort: 'max',
+  })
+  assert.equal(response.status, 200)
+  await response.text()
+  const last = seen[seen.length - 1]
+  assert.equal(last.costMode, 'max')
+  assert.ok(last.skillsDir.endsWith('/skills'))
+  assert.deepEqual(last.mcpServers, { fs: { command: 'node', args: ['server.js'] } })
+})
+
+test('an unknown effort falls back to the engine default', async () => {
+  const response = await post('/v1/runs', {
+    apiKey: 'good-key',
+    sessionId: 'conv-options-2',
+    prompt: 'options again',
+    cwd: workspace,
+    effort: 'turbo',
+  })
+  assert.equal(response.status, 200)
+  await response.text()
+  assert.equal(seen[seen.length - 1].costMode, undefined)
 })
 
 test('a run outside the allowed workspace is refused', async () => {

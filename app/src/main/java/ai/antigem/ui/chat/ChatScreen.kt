@@ -1182,7 +1182,9 @@ fun ChatScreen(
     val openCodeSlashCommands by openCodeBackend.slashCommands.collectAsState()
     // each agent's own list (what it really loads: the user's, the plugins' and the project's skills, its commands)
     val dshSlashCommands by viewModel.dshBackend.slashCommands.collectAsState()
-    val effectiveSlashCommands = if (isClaudeChat) claudeSlashCommands else if (isCodexChat) codexSlashCommands else if (isOpenCodeChat) openCodeSlashCommands else if (isLocalChat || isFreebuffChat) emptyList() else if (isDshChat) dshSlashCommands else allSlashCommands
+    // Freebuff's commands are the app's own (the runtime has no slash commands)
+    val freebuffSlashCommands by viewModel.freebuffBackend.slashCommands.collectAsState()
+    val effectiveSlashCommands = if (isClaudeChat) claudeSlashCommands else if (isCodexChat) codexSlashCommands else if (isOpenCodeChat) openCodeSlashCommands else if (isFreebuffChat) freebuffSlashCommands else if (isLocalChat) emptyList() else if (isDshChat) dshSlashCommands else allSlashCommands
 
     // the "/" menu follows the open chat's project
     LaunchedEffect(currentConv?.id, currentConv?.workspaceUri, currentConv?.agent) {
@@ -1190,7 +1192,8 @@ fun ChatScreen(
             isClaudeChat -> claudeBackend.refreshInfoForChat()
             isCodexChat -> codexBackend.refreshSkills(force = false)
             isOpenCodeChat -> openCodeBackend.refreshSlashCommands()
-            isLocalChat || isDshChat || isFreebuffChat -> {}
+            isFreebuffChat -> viewModel.freebuffBackend.refreshSkills()
+            isLocalChat || isDshChat -> {}
             // Antigravity's list is the chat's own (read again only when the chat, its folder or model changed)
             systemConnectionState.isHubOnline -> ai.antigem.data.remote.SlashCommandsCache.getCommands(agyHubUrl)
         }

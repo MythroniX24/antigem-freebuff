@@ -9,6 +9,7 @@
  * the bridge's job to authenticate the app. The token below is the bridge's
  * half of that.
  */
+import fs from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 
@@ -17,12 +18,16 @@ import { createServer, HOST_VERSION } from './server.mjs'
 const DEFAULT_API_BASE = 'https://freebuff.com'
 
 function parseArgs(argv) {
-  /** @type {{port: number, token: string, workspaces: string[], stateDir: string, apiBase: string, agent: string}} */
+  /** @type {{port: number, token: string, workspaces: string[], stateDir: string, skillsDir: string, mcpFile: string, apiBase: string, agent: string}} */
   const out = {
     port: 8765,
     token: '',
     workspaces: [],
     stateDir: path.join(os.homedir(), '.antigem_freebuff', 'sessions'),
+    // the folder the app writes skills into (each one <name>/SKILL.md)
+    skillsDir: path.join(os.homedir(), '.antigem_freebuff', 'skills'),
+    // the MCP servers the app lets the user edit, in Claude Code's format
+    mcpFile: path.join(os.homedir(), '.antigem_freebuff', 'mcp.json'),
     apiBase: process.env.FREEBUFF_API_BASE ?? DEFAULT_API_BASE,
     agent: process.env.FREEBUFF_AGENT ?? 'codebuff/base@0.0.16',
   }
@@ -45,6 +50,12 @@ function parseArgs(argv) {
         break
       case '--state-dir':
         out.stateDir = path.resolve(next())
+        break
+      case '--skills-dir':
+        out.skillsDir = path.resolve(next())
+        break
+      case '--mcp-file':
+        out.mcpFile = path.resolve(next())
         break
       case '--api-base':
         out.apiBase = next()
@@ -71,16 +82,21 @@ try {
 } catch (error) {
   console.error(`antigem-freebuff-host: ${error instanceof Error ? error.message : error}`)
   console.error(
-    'usage: node src/index.mjs --port <port> --token <token> [--workspace <dir>]... [--state-dir <dir>] [--api-base <url>] [--agent <id>]',
+    'usage: node src/index.mjs --port <port> --token <token> [--workspace <dir>]... [--state-dir <dir>] [--skills-dir <dir>] [--mcp-file <file>] [--api-base <url>] [--agent <id>]',
   )
   process.exit(2)
 }
+
+// The skills folder is the SDK's skills directory: it may be empty, but it has to exist.
+await fs.mkdir(args.skillsDir, { recursive: true }).catch(() => {})
 
 const server = createServer({
   token: args.token,
   apiBase: args.apiBase.replace(/\/+$/, ''),
   workspaceRoots: args.workspaces,
   stateDir: args.stateDir,
+  skillsDir: args.skillsDir,
+  mcpFile: args.mcpFile,
   defaultAgent: args.agent,
 })
 

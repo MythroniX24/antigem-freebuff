@@ -5,9 +5,10 @@
 - **Runtime host** (`freebuff_host/`): Node.js 22+ (or Bun) inside AntiGem's Linux environment.
   It needs `npm ci` once in that folder.
 - **Bridge** (`agy_ide_bridge/`): unchanged Go build; the new `pkg/freebuff` is compiled in.
-- **App**: unchanged Gradle build. The Kotlin provider lives in
-  `app/src/main/java/ai/antigem/data/agent/freebuff/` and is not yet referenced by the UI (see
-  [LIMITATIONS.md](LIMITATIONS.md)).
+- **App**: the Gradle build packs the runtime: the `bundleFreebuffRuntime` task zips
+  `freebuff_host/` (sources + `node_modules`) into `assets/freebuff_host.zip`, and
+  `FreebuffRuntime.kt` unpacks it on the phone on first use. CI installs the host's dependencies
+  (`npm ci --omit=dev`) before Gradle runs.
 
 ## 1. Build the runtime host bundle
 
@@ -29,8 +30,8 @@ curl -s -X POST -H "x-antigem-token: <same token>" \
   http://127.0.0.1:8765/v1/models
 ```
 
-On the phone, install Node from the Termux environment the app already manages
-(`pkg install nodejs`), then `npm ci` in the extracted `freebuff_host` directory.
+On the phone nothing is downloaded: the host comes from the APK, and the app installs Node.js
+itself (`apt-get install nodejs` in its Linux environment) the first time the runtime is needed.
 
 ## 2. Build the bridge
 
@@ -46,16 +47,16 @@ The app starts the bridge with the Freebuff routes always on. To turn them off:
 `--no-freebuff`. To point at an extracted host: `--freebuff-host /path/to/freebuff_host`, and to
 choose the runtime: `--freebuff-node bun`.
 
-## 3. Package the host into the app
+## 3. The host inside the app
 
-Not automated in this change. Two options, both supported by `resolveHostDir` in the bridge:
+Automatic: `app/build.gradle.kts` bundles `freebuff_host.zip` from `freebuff_host/` (sources +
+`node_modules`), `FreebuffRuntime.kt` unpacks it to `files/freebuff/host` (stamped with the build's
+version name), and `LocalServerManager.resolveServerCommand` starts the bridge with
+`--freebuff-host files/freebuff/host` (plus `--freebuff-node $PREFIX/bin/node` when it exists).
+The host's own state, skills and MCP file live in `~/.antigem_freebuff/`.
 
-- extract `freebuff_host/` (with `node_modules`) into the app's files directory and pass
-  `--freebuff-host` when `LocalServerManager` starts the bridge; or
-- place it beside the bridge binary (`freebuff_host/src/index.mjs`).
-
-Then, in the app, the bridge answers `GET /api/freebuff/status` with
-`{"available":true,...}`.
+After an install the bridge is restarted once so it picks up the flag; then the app answers
+`GET /api/freebuff/status` with `{"available":true,...}`.
 
 ## 4. Build the app
 
@@ -71,7 +72,8 @@ killed, which is what happened in this environment).
 ## 5. Verify the installation on the device
 
 1. `GET /api/freebuff/status` → `available: true`, then `running: true` after the first call.
-2. Connect the account (once the settings screen lands) and confirm the catalog is non-empty.
+2. Settings → Freebuff: install the runtime if it is not there, connect the account and confirm
+   the catalog is non-empty.
 3. Send a task; watch `agent_event` frames arrive as tool cards.
 4. Stop mid-turn; confirm `run_finished {cancelled:true}` and that the previous run state was
    kept.

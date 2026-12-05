@@ -96,6 +96,15 @@ class FreebuffChatBackend(
     /** The bridge's report on the Freebuff runtime (installed, running, error). */
     val runtime: StateFlow<FreebuffStatus?> = _runtime.asStateFlow()
 
+    /** The "/" commands this chat answers itself (they never reach the model). */
+    private val _slashCommands = MutableStateFlow(BUILTIN_COMMANDS)
+    val slashCommands: StateFlow<List<ai.antigem.data.remote.SlashCommandItem>> =
+        _slashCommands.asStateFlow()
+
+    private val _install = MutableStateFlow(FreebuffInstallState())
+    /** What the on-device runtime install is doing, for the settings page. */
+    val install: StateFlow<FreebuffInstallState> = _install.asStateFlow()
+
     private var turnJob: Job? = null
     private var openId: String? = null
 
@@ -104,8 +113,15 @@ class FreebuffChatBackend(
     /** Called when the Freebuff agent is enabled: load the history and the runtime's state. */
     fun start() {
         _conversations.value = chats.conversations()
-        backendScope.launch { refreshRuntime() }
-        if (prefs.connected.value) backendScope.launch { refreshModels() }
+        refreshSlashCommands()
+        backendScope.launch {
+            // First use on this phone: unpack the bundled host and make sure Node.js is there.
+            if (!FreebuffRuntime.isInstalled(application) || !FreebuffRuntime.nodeBinary(application).isFile) {
+                prepareRuntime()
+            }
+            refreshRuntime()
+            if (prefs.connected.value) refreshModels()
+        }
     }
 
     fun stop() {
@@ -120,8 +136,34 @@ class FreebuffChatBackend(
     /** Nothing to warm up: the runtime starts with the server, and a run starts it if needed. */
     fun warmUp() = Unit
 
-    /** Skills and slash commands are the runtime's own: nothing to refresh on this side. */
-    fun refreshSkills() = Unit
+    /** Re-reads the skills folder (its entries show in `/skills`) and the command list. */
+    fun refreshSkills() = refreshSlashCommands()
+
+    private fun refreshSlashCommands() {
+        _slashCommands.value = BUILTIN_COMMANDS
+    }
+
+    /**
+     * Installs the runtime on this phone: the bundled host from the APK, then
+     * Node.js from the Linux environment's package repository (only when missing).
+     */
+    suspend fun prepareRuntime(force: Boolean = false): String {
+        val hadRuntime = FreebuffRuntime.isInstalled(application)
+        _install.value = FreebuffInstallState(busy = true, message = "Installing the Freebuff runtime…")
+        val result = FreebuffRuntime.ensure(application, force = force)
+        _install.value = FreebuffInstallState(busy = false, message = result.message)
+        if (result.ok) {
+            // The bridge builds its command (including --freebuff-host) when it starts: a server that was already
+            // running before the runtime existed has to be restarted once to find it.
+            if (!hadRuntime || force) {
+                runCatching { ai.antigem.data.local.LocalServerManager.restartServer(application) }
+            }
+            runCatching { refreshRuntime() }
+            refreshSlashCommands()
+        }
+        if (!result.ok) _conversationError.value = result.message
+        return result.message
+    }
 
     suspend fun refreshRuntime() {
         _runtime.value = runCatching { client.status() }.getOrNull()
@@ -219,6 +261,7 @@ class FreebuffChatBackend(
     }
 
     override fun sendMessage(content: String) {
+        if (handleCommand(content)) return
         if (turnJob?.isActive == true) return
         val key = prefs.apiKey()
         if (key == null) {
@@ -271,7 +314,8 @@ class FreebuffChatBackend(
                     prompt = content,
                     apiKey = key,
                     model = modelHandle,
-                    workspace = conversation.workspaceUri.ifBlank { prefs.workspace.value }
+                    workspace = conversation.workspaceUri.ifBlank { prefs.workspace.value },
+                    effort = prefs.effort.value.takeIf { it.isNotBlank() }
                 ).collect { event ->
                     when (event) {
                         is FreebuffEvent.Started -> if (event.model != null) updateAssistant { it.copy(modelId = event.model) }
@@ -405,6 +449,153 @@ class FreebuffChatBackend(
         backendScope.launch { client.cancel(sessionId) }
     }
 
+    // -------------------------------------------------------------- "/" commands
+
+    /**
+     * Answers the chat's own "/" commands. A command never reaches the model:
+     * it is handled here and its answer is written into the conversation, so
+     * the transcript shows what was asked and what the app did. Anything that
+     * is not one of [COMMANDS] (a path, say) is sent to the agent unchanged.
+     */
+    private fun handleCommand(raw: String): Boolean {
+        val text = raw.trim()
+        if (!text.startsWith("/")) return false
+        val body = text.removePrefix("/")
+        val name = body.substringBefore(' ').lowercase()
+        if (name !in COMMANDS) return false
+        val argument = body.substringAfter(' ', "").trim()
+        if (store.currentConversation.value == null) startNewChat()
+        when (name) {
+            "new" -> {
+                startNewChat()
+                return true
+            }
+            "stop" -> {
+                stopStreaming()
+                replyLocally(text, "Stopped the running turn.")
+            }
+            "help" -> replyLocally(text, HELP_TEXT)
+            "models" -> {
+                backendScope.launch { refreshModels() }
+                replyLocally(text, modelsText())
+            }
+            "model" -> replyLocally(text, selectModelFromArgument(argument))
+            "effort" -> replyLocally(text, setEffortFromArgument(argument))
+            "workspace" -> replyLocally(text, workspaceFromArgument(argument))
+            "status" -> replyLocally(text, statusText())
+            "skills" -> replyLocally(text, skillsText())
+            "connect" -> replyLocally(
+                text,
+                "Open Settings → Freebuff to connect or change the account key. It is checked with Freebuff and kept sealed on this device."
+            )
+            else -> return false
+        }
+        return true
+    }
+
+    /** Writes a command and its answer into the open conversation (it is kept with the chat). */
+    private fun replyLocally(command: String, reply: String) {
+        val conversation = store.currentConversation.value ?: return
+        val conversationId = conversation.id
+        val transcript = store.messages.value +
+            ChatMessage(conversationId = conversationId, role = MessageRole.USER, content = command) +
+            ChatMessage(conversationId = conversationId, role = MessageRole.ASSISTANT, content = reply)
+        store.messages.value = transcript
+        val updated = conversation.copy(updatedAt = System.currentTimeMillis(), hasActivity = true)
+        store.currentConversation.value = updated
+        _conversations.value = _conversations.value.map { if (it.id == conversationId) updated else it }
+        chats.save(updated, transcript)
+    }
+
+    private fun modelsText(): String {
+        val models = _availableModels.value
+        if (models.isEmpty()) {
+            return if (prefs.connected.value) {
+                "No models loaded yet: \"/models\" reloads the account's catalog."
+            } else {
+                "Connect your Freebuff account first (Settings → Freebuff, or /connect)."
+            }
+        }
+        val chosen = models.firstOrNull { it.id == _selectedModelId.value }?.displayName ?: "the agent's default"
+        return buildString {
+            appendLine("Models on this account:")
+            models.forEach { model -> appendLine("• ${model.displayName} — ${model.id}") }
+            append("Chosen: $chosen")
+        }
+    }
+
+    private fun selectModelFromArgument(argument: String): String {
+        if (argument.isBlank()) {
+            return "Usage: /model <name or id>.\n\n" + modelsText()
+        }
+        val wanted = argument.lowercase()
+        val match = _availableModels.value.firstOrNull { model ->
+            model.id.lowercase() == wanted || model.displayName.lowercase() == wanted
+        } ?: _availableModels.value.firstOrNull { model ->
+            model.id.lowercase().contains(wanted) || model.displayName.lowercase().contains(wanted)
+        }
+        if (match == null) return "No model matches \"$argument\".\n\n" + modelsText()
+        selectModel(match.id)
+        return "Model set to ${match.displayName}."
+    }
+
+    private fun setEffortFromArgument(argument: String): String {
+        if (argument.isBlank()) {
+            return "Effort: ${FreebuffPreferences.effortLabel(prefs.effort.value)}.\n" +
+                "Usage: /effort lite | normal | max (default leaves it to the engine)."
+        }
+        val wanted = argument.lowercase()
+        if (wanted != "default" && wanted !in FreebuffPreferences.EFFORTS) {
+            return "Use lite, normal or max."
+        }
+        prefs.setEffort(if (wanted == "default") "" else wanted)
+        return "Effort set to ${FreebuffPreferences.effortLabel(prefs.effort.value)}."
+    }
+
+    private fun workspaceFromArgument(argument: String): String {
+        if (argument.isBlank()) {
+            return "Workspace: " + prefs.workspace.value.ifBlank {
+                "the bridge's project folder (no folder chosen)"
+            }
+        }
+        prefs.setWorkspace(argument)
+        return "Workspace set to $argument for new chats."
+    }
+
+    private fun skillsText(): String {
+        val dir = FreebuffRuntime.skillsDir(application)
+        val names = FreebuffRuntime.skillNames(application)
+        if (names.isEmpty()) {
+            return "No skills installed. Put each skill in its own folder as ${dir.absolutePath}/<name>/SKILL.md; " +
+                "the agent sees them and loads one by name."
+        }
+        return "Skills the agent can load:\n" + names.joinToString("\n") { "• $it" }
+    }
+
+    private fun statusText(): String {
+        val runtime = _runtime.value
+        val runtimeLine = when {
+            runtime == null -> "not checked"
+            runtime.disabled -> "turned off on the server (--no-freebuff)"
+            runtime.running -> "running on port ${runtime.port}"
+            runtime.starting -> "starting"
+            runtime.available.not() -> "not installed on the server"
+            else -> "stopped"
+        }
+        val connectedLabel = prefs.email.value?.takeIf { it.isNotBlank() }
+            ?: if (prefs.connected.value) "connected" else "not connected"
+        return buildString {
+            appendLine("Account: $connectedLabel")
+            appendLine("Runtime: $runtimeLine")
+            appendLine("Runtime files: " + if (FreebuffRuntime.isInstalled(application)) "installed" else "not installed")
+            appendLine("Node.js: " + if (FreebuffRuntime.nodeBinary(application).isFile) "installed" else "not installed")
+            appendLine("Effort: " + FreebuffPreferences.effortLabel(prefs.effort.value))
+            appendLine("Model: " + (_availableModels.value.firstOrNull { it.id == _selectedModelId.value }?.displayName
+                ?: "the agent's default"))
+            append("Workspace: " + prefs.workspace.value.ifBlank { "the bridge's project folder" })
+        }
+    }
+
     /** Sidebar: the stored transcript of a chat that is not open. */
     suspend fun loadMessages(id: String): List<ChatMessage> = chats.messages(id)
 
@@ -462,4 +653,54 @@ class FreebuffChatBackend(
     /** The folder a fresh chat works in (shown by the agent sheet). */
     fun workspaceLabel(): String =
         prefs.workspace.value.ifBlank { "the project folder set in AntiGem" }
+
+    private companion object {
+        /** The chat's own commands; anything else starting with "/" goes to the agent. */
+        val COMMANDS = setOf(
+            "help", "new", "stop", "models", "model", "effort", "workspace", "status", "skills", "connect"
+        )
+
+        val BUILTIN_COMMANDS = listOf(
+            ai.antigem.data.remote.SlashCommandItem("help", "/help", "What this chat can do", "command"),
+            ai.antigem.data.remote.SlashCommandItem("new", "/new", "Start a new Freebuff chat", "command"),
+            ai.antigem.data.remote.SlashCommandItem("stop", "/stop", "Stop the running turn", "command"),
+            ai.antigem.data.remote.SlashCommandItem("models", "/models", "Reload the account's model catalog", "command"),
+            ai.antigem.data.remote.SlashCommandItem(
+                "model", "/model", "Choose the model for this chat", "command",
+                argumentHint = "name or id"
+            ),
+            ai.antigem.data.remote.SlashCommandItem(
+                "effort", "/effort", "How much the engine spends on a turn", "command",
+                argumentHint = "lite | normal | max"
+            ),
+            ai.antigem.data.remote.SlashCommandItem(
+                "workspace", "/workspace", "The folder the agent works in", "command",
+                argumentHint = "/path/to/project"
+            ),
+            ai.antigem.data.remote.SlashCommandItem("status", "/status", "Account, runtime and model state", "command"),
+            ai.antigem.data.remote.SlashCommandItem("skills", "/skills", "Skills the agent can load", "command"),
+            ai.antigem.data.remote.SlashCommandItem("connect", "/connect", "Connect or change the account key", "command")
+        )
+
+        val HELP_TEXT = """
+            Freebuff chat commands:
+            • /new — start a new chat
+            • /stop — stop the running turn
+            • /models — reload the account's models
+            • /model <name> — choose the model
+            • /effort lite|normal|max — how much the engine spends on a turn
+            • /workspace [path] — where the agent works
+            • /status — account, runtime, model
+            • /skills — skills the agent can load
+            • /connect — connect or change the account key
+
+            Anything else you type goes to the agent. It asks before running a terminal command, and Stop cancels the turn.
+        """.trimIndent()
+    }
 }
+
+/** What the on-device runtime install is doing (shown in Settings → Freebuff). */
+data class FreebuffInstallState(
+    val busy: Boolean = false,
+    val message: String? = null
+)

@@ -31,7 +31,13 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import ai.antigem.data.agent.freebuff.FreebuffChatBackend
+import ai.antigem.data.agent.freebuff.FreebuffPreferences
+import ai.antigem.data.agent.freebuff.FreebuffRuntime
+import androidx.compose.ui.platform.LocalContext
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import org.json.JSONObject
 
 /**
  * Settings → Freebuff: the account key, what the runtime on the server is doing, the account's model catalog and
@@ -48,10 +54,20 @@ fun FreebuffSettingsScreen(backend: FreebuffChatBackend, modifier: Modifier = Mo
     val selected by backend.selectedModelId.collectAsState()
     val refreshing by backend.isRefreshingModels.collectAsState()
     val error by backend.conversationError.collectAsState()
+    val installState by backend.install.collectAsState()
+    val effort by backend.prefs.effort.collectAsState()
+    val context = LocalContext.current
 
     var keyText by remember { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
     var message by remember { mutableStateOf<String?>(null) }
+    var mcpText by remember {
+        mutableStateOf(
+            runCatching { FreebuffRuntime.mcpFile(context).takeIf { it.isFile }?.readText().orEmpty() }
+                .getOrDefault("")
+        )
+    }
+    var mcpMessage by remember { mutableStateOf<String?>(null) }
 
     Column(
         modifier = modifier
@@ -74,7 +90,43 @@ fun FreebuffSettingsScreen(backend: FreebuffChatBackend, modifier: Modifier = Mo
                 }
                 Text(status, fontSize = 13.sp)
                 runtime?.error?.takeIf { runtime?.running == true }?.let { Text(it, fontSize = 12.sp) }
-                TextButton(onClick = { scope.launch { backend.refreshRuntime() } }) { Text("Check again") }
+                val installed = FreebuffRuntime.isInstalled(context)
+                val node = FreebuffRuntime.nodeBinary(context).isFile
+                Text(
+                    (if (installed) "Runtime files: installed" else "Runtime files: not installed on this phone") +
+                        " • " + (if (node) "Node.js: installed" else "Node.js: not installed"),
+                    fontSize = 12.sp
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    TextButton(
+                        enabled = !installState.busy,
+                        onClick = { scope.launch { backend.prepareRuntime(force = true) } }
+                    ) { Text(if (installState.busy) "Installing…" else if (installed && node) "Reinstall runtime" else "Install runtime") }
+                    TextButton(onClick = { scope.launch { backend.refreshRuntime() } }) { Text("Check again") }
+                }
+                installState.message?.let { Text(it, fontSize = 12.sp) }
+            }
+        }
+
+        // ---- how much a turn may spend -----------------------------------------------------------------------
+        Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)) {
+            Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text("Reasoning effort", fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                Text("Sent with each turn as the engine's cost mode.", fontSize = 12.sp)
+                val choices = listOf("" to "Default (the engine decides)") +
+                    FreebuffPreferences.EFFORTS.map { value ->
+                        value to (FreebuffPreferences.effortLabel(value) + " — " + when (value) {
+                            "lite" -> "cheapest, fewest steps"
+                            "normal" -> "balanced"
+                            else -> "most thorough"
+                        })
+                    }
+                choices.forEach { (value, label) ->
+                        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                            RadioButton(selected = effort == value, onClick = { backend.prefs.setEffort(value) })
+                            Text(label, fontSize = 13.sp)
+                        }
+                    }
             }
         }
 
@@ -154,8 +206,65 @@ fun FreebuffSettingsScreen(backend: FreebuffChatBackend, modifier: Modifier = Mo
             }
         }
 
+        // ---- skills and MCP ----------------------------------------------------------------------------------
+        Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)) {
+            Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text("Skills and MCP", fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                val skills = FreebuffRuntime.skillNames(context)
+                Text(
+                    "Skills: " + if (skills.isEmpty()) "none yet — put each one in " + FreebuffRuntime.skillsDir(context).absolutePath + "/<name>/SKILL.md"
+                    else skills.joinToString(", "),
+                    fontSize = 12.sp
+                )
+                Text(
+                    "MCP servers (Claude Code format, {\"mcpServers\": {…}}), kept at " +
+                        FreebuffRuntime.mcpFile(context).absolutePath + ":",
+                    fontSize = 12.sp
+                )
+                OutlinedTextField(
+                    value = mcpText,
+                    onValueChange = { mcpText = it; mcpMessage = null },
+                    label = { Text("mcp.json") },
+                    placeholder = { Text("{\"mcpServers\": {}} — leave empty to remove") },
+                    minLines = 3,
+                    maxLines = 8,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    TextButton(onClick = {
+                        val raw = mcpText.trim()
+                        val problem: String? = if (raw.isEmpty()) null else try {
+                            JSONObject(raw)
+                            null
+                        } catch (e: Exception) {
+                            "That is not valid JSON."
+                        }
+                        if (problem != null) {
+                            mcpMessage = problem
+                        } else {
+                            scope.launch {
+                                val saved = withContext(Dispatchers.IO) {
+                                    runCatching {
+                                        val file = FreebuffRuntime.mcpFile(context)
+                                        if (raw.isEmpty()) file.delete() else {
+                                            file.parentFile?.mkdirs()
+                                            file.writeText(raw)
+                                        }
+                                        true
+                                    }.getOrElse { false }
+                                }
+                                mcpMessage = if (saved) "Saved. It is used from the next turn." else "Could not save the file."
+                            }
+                        }
+                    }) { Text("Save MCP servers") }
+                    TextButton(onClick = { scope.launch { backend.refreshSkills() } }) { Text("Reload skills") }
+                }
+                mcpMessage?.let { Text(it, fontSize = 12.sp) }
+            }
+        }
+
         Text(
-            "Freebuff runs on the server's Node.js runtime: a chat sends one structured turn at a time, tool calls ask for approval in the chat, and Stop cancels the turn.",
+            "A chat sends one structured turn at a time: the agent asks before running a terminal command, Stop cancels the turn, and the conversation continues from the runtime's own run state.",
             fontSize = 11.5.sp
         )
         Spacer(Modifier.height(4.dp))

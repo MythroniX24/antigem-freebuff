@@ -291,12 +291,25 @@ object LocalServerManager {
             ""
         }
 
+        // The Freebuff agent's runtime host: the app unpacks it from its own assets (FreebuffRuntime) and the bridge
+        // starts it with Node. In the Ubuntu chroot the app's files folder is not the chroot's, so the host is not
+        // passed there and Freebuff reports that it is not installed.
+        val freebuffEnabled = ai.antigem.domain.model.AgentKind.FREEBUFF in ai.antigem.data.agent.AgentPreferences.enabledSync(context)
+        val freebuffParam = if (freebuffEnabled && !isChroot) {
+            val host = ai.antigem.data.agent.freebuff.FreebuffRuntime.hostDir(context)
+            val node = ai.antigem.data.agent.freebuff.FreebuffRuntime.nodeBinary(context)
+            " --freebuff-host \"${host.absolutePath}\"" +
+                if (node.isFile) " --freebuff-node \"${node.absolutePath}\"" else ""
+        } else {
+            ""
+        }
+
         // agents switched off in the app never run (no AGY hub / no Claude Code endpoints)
         val agentFlags = ai.antigem.data.agent.AgentPreferences.bridgeFlags(context)
 
         // --no-proxy-headers: on the phone every app reaches the bridge on loopback, so X-Forwarded-For can't be trusted
         // (it would let them get around the failure limit); an older bridge ignores the flag
-        return "$bridgeCmd -f --token $token -p $bridgePort --hub-port $hubPort --tz-offset $tzOffset --no-proxy-headers$binParam$claudeBinParam$openCodeBinParam$codexBinParam$agentFlags"
+        return "$bridgeCmd -f --token $token -p $bridgePort --hub-port $hubPort --tz-offset $tzOffset --no-proxy-headers$binParam$claudeBinParam$openCodeBinParam$codexBinParam$freebuffParam$agentFlags"
     }
 
     /**

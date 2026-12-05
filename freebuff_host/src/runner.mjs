@@ -20,6 +20,9 @@ import { RequestError } from './errors.mjs'
  * @property {string} prompt
  * @property {string} agent
  * @property {string} [model] Freebuff catalog handle; omit for the agent's own model
+ * @property {string} [skillsDir] folder of <name>/SKILL.md the agent may load
+ * @property {string} [costMode] lite | normal | max (the engine's effort)
+ * @property {Record<string, any>|null} [mcpServers] MCP servers from the user's mcp.json
  * @property {object|null} [previousRun]
  * @property {AbortSignal} signal
  * @property {(event: object) => void} emit
@@ -67,27 +70,39 @@ export async function runWithSdk(req) {
 
   /** @type {any} */
   const runOptions = {
-    agent: req.model ? agentForModel(req.model) : req.agent,
+    agent: agentFor(req),
     prompt: req.prompt,
     signal: req.signal,
   }
   if (req.previousRun) runOptions.previousRun = req.previousRun
+  // The host's skills folder is the SDK's own skills directory: every skill in
+  // it is listed to the agent and can be loaded by name. Nothing is bundled
+  // here, so an empty folder simply means no skills.
+  if (req.skillsDir) runOptions.skillsDir = req.skillsDir
+  // lite | normal | max: how much the engine spends on a turn (the SDK's
+  // own cost mode). Unset keeps the engine's default.
+  if (req.costMode) runOptions.costMode = req.costMode
 
   return await client.run(runOptions)
 }
 
 /**
- * A minimal agent definition that pins the chosen Freebuff model. The SDK
- * resolves models by name from the agent definition, so this is how a catalog
- * handle reaches the wire. The engine (tool loop, subagents) is unchanged.
- * @param {string} model
+ * The agent a turn runs: the default agent as-is, or a small definition that
+ * pins the chosen catalog model and/or the MCP servers the user configured.
+ * The SDK resolves models and MCP servers from the agent definition, so this is
+ * how a catalog handle and an `mcp.json` reach the wire. The engine (tool loop,
+ * subagents, approvals) is unchanged.
+ * @param {RunRequest} req
  */
-function agentForModel(model) {
-  return {
-    id: 'antigem-freebuff',
-    displayName: 'Freebuff',
-    model,
-  }
+function agentFor(req) {
+  const mcpServers =
+    req.mcpServers && Object.keys(req.mcpServers).length > 0 ? req.mcpServers : null
+  if (!req.model && !mcpServers) return req.agent
+  /** @type {Record<string, any>} */
+  const definition = { id: 'antigem-freebuff', displayName: 'Freebuff' }
+  if (req.model) definition.model = req.model
+  if (mcpServers) definition.mcpServers = mcpServers
+  return definition
 }
 
 /**

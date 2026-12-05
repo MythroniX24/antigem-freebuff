@@ -577,6 +577,23 @@ val bundleMiniAppDocs by tasks.registering(Sync::class) {
 android.sourceSets.getByName("main").assets.srcDir(layout.buildDirectory.dir("generated/miniAppDocAssets").get().asFile)
 tasks.named("preBuild").configure { dependsOn(bundleMiniAppDocs) }
 
+// The Freebuff agent runtime: the host's sources plus the official @codebuff/sdk they run on (pure JavaScript and
+// WebAssembly, so it runs on the phone). FreebuffRuntime.kt unpacks this on first use and the bridge is started with
+// --freebuff-host pointing at it. CI installs freebuff_host's dependencies (npm ci) before the build: without them the
+// archive still ships and the app says on Settings → Freebuff that the runtime is incomplete.
+val bundleFreebuffRuntime by tasks.registering(Zip::class) {
+    from(rootProject.file("freebuff_host")) {
+        include("src/**", "package.json", "package-lock.json", "NOTICE", "README.md", "node_modules/**")
+        exclude("**/test/**", "node_modules/.cache/**", "node_modules/.bin/**")
+    }
+    archiveFileName.set("freebuff_host.zip")
+    destinationDirectory.set(layout.buildDirectory.dir("generated/freebuffRuntimeAssets"))
+    isPreserveFileTimestamps = false
+    isReproducibleFileOrder = true
+}
+android.sourceSets.getByName("main").assets.srcDir(layout.buildDirectory.dir("generated/freebuffRuntimeAssets").get().asFile)
+tasks.named("preBuild").configure { dependsOn(bundleFreebuffRuntime) }
+
 /**
  * am.apk: the Java code of the Linux system's `am` command (termux-am), built from the termux-am submodule
  * (termux/TermuxAm, see termux-am-build/build.gradle.kts) so that it sends intents as ai.antigem. Termux's own one says

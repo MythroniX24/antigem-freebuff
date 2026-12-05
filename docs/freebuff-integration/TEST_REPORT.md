@@ -7,8 +7,8 @@ JDK 17, Android SDK platform 37.1 / build-tools 36, 4 GB RAM, 2 vCPU.
 
 ```
 cd freebuff_host && node --test test/server.test.mjs
-ℹ tests 12
-ℹ pass 12
+ℹ tests 14
+ℹ pass 14
 ℹ fail 0
 ```
 
@@ -18,7 +18,8 @@ handles and `supportsModelSelection`; a run streams `run_started → agent_event
 run_finished` and persists its state; the next turn receives the previous `RunState`; a `cwd`
 outside the allowed roots is 403; cancellation aborts and keeps the old state; an approval reaches
 the caller and allows the tool when accepted; session delete; a sibling directory with the same
-prefix is refused.
+prefix is refused; a turn carries the chosen effort (cost mode), the skills folder and the MCP
+servers from `mcp.json`; an unknown effort falls back to the engine default.
 
 Not covered: the real SDK runner (`src/runner.mjs`). It needs a Freebuff API key, which this
 environment does not have. The event mapping it forwards is tested at the protocol level with the
@@ -61,17 +62,18 @@ list is produced.
 
 ## Kotlin / Android
 
-- `:app:compileDebugKotlin` was attempted four times with different JVM settings
-  (1.7 GB / 2.3 GB / 2.8 GB Gradle heap, Kotlin daemon and in-process strategies). Every run ended
-  with either `java.lang.OutOfMemoryError: Java heap space` or the Gradle daemon being killed by
-  the OS. **The Android code in this change has therefore not been compiled.**
-- `:app:buildAgyIdeBridge` and `:app:checkVersionJson` ran and passed in those builds, which is
-  how the Go package was exercised through Gradle too.
-- No APK was produced and no physical device was used: neither exists in this environment.
+- The Kotlin is compiled by CI, not here: `.github/workflows/freebuff-apk.yml` runs
+  `:app:assembleDebug` on a GitHub runner, and a green run means the whole app (including the
+  Freebuff agent, its settings page and the runtime bundle) compiled and an APK was produced.
+- This sandbox's 4 GB could not compile the app (the Kotlin daemon was OOM-killed at 1.7 / 2.3 /
+  2.8 GB heaps), which is why the CI job is the compiler of record.
+- No physical device was used: none exists in this environment.
 
-## What must be tested on a real machine
+## What must be tested on a real device
 
-1. Kotlin compile after applying `pending/FreebuffChatBackend.kt` and the `AgentKind` sweep.
-2. Termux: Node 22 (and Bun) with `npm ci` in `freebuff_host` on arm64.
-3. A live Freebuff API key: verify, catalog, one multi-agent task, approval, cancel, restart.
-4. Android build + install + the same flows on the device.
+1. First use: Settings → Freebuff → Install runtime (unpacks the host, apt-installs Node.js).
+2. A live Freebuff API key: verify, catalog, one multi-agent task, approval, cancel, restart.
+3. `/help`, `/model`, `/effort`, `/workspace`, `/status`, `/skills`.
+4. A skill in `~/.antigem_freebuff/skills/<name>/SKILL.md` and an MCP server in
+   `~/.antigem_freebuff/mcp.json`, both reaching the agent.
+5. Restart the app mid-conversation: the transcript and the runtime's run state survive.

@@ -144,6 +144,7 @@ class FreebuffClient(private val bridge: AgyBridgeService = AgyBridgeService.ins
         apiKey: String,
         model: String?,
         workspace: String,
+        effort: String? = null,
     ): Flow<FreebuffEvent> = callbackFlow {
         val body = buildJsonObject {
             put("sessionId", sessionId)
@@ -151,6 +152,8 @@ class FreebuffClient(private val bridge: AgyBridgeService = AgyBridgeService.ins
             put("apiKey", apiKey)
             if (!model.isNullOrBlank()) put("model", model)
             if (workspace.isNotBlank()) put("cwd", workspace)
+            // lite | normal | max: the host turns this into the SDK's cost mode.
+            if (!effort.isNullOrBlank()) put("effort", effort)
         }
         val request = Request.Builder()
             .url(url("/v1/runs"))

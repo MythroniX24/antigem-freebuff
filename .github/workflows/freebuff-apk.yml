@@ -85,6 +85,17 @@ jobs:
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v4
 
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      # The APK bundles the Freebuff runtime (freebuff_host/ + the @codebuff/sdk
+      # it runs on), so its dependencies are installed before Gradle packs it.
+      - name: Install the runtime host's dependencies
+        working-directory: freebuff_host
+        run: npm ci --omit=dev
+
       - name: Accept Android SDK licenses
         run: yes | "${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
 
