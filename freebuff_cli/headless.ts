@@ -58,7 +58,7 @@ import type { User } from '../utils/auth'
 import type { PrintModeEvent } from '@codebuff/common/types/print-mode'
 import type { RunState } from '@codebuff/sdk'
 
-const VERSION = 'antigem-2'
+const VERSION = 'antigem-3'
 
 type Json = Record<string, unknown>
 
@@ -244,7 +244,7 @@ async function commandRun(flags: Record<string, string>): Promise<void> {
   const directory = getFreebuffModelDirectory()
   const requested = flags.model || directory.recommendedModelId(null)
   useFreebuffModelStore.getState().setSelectedModel(requested)
-  const selection = useFreebuffModelStore.getState().selectedModel
+  let selection = useFreebuffModelStore.getState().selectedModel
 
   const abort = new AbortController()
   const onSignal = () => {
@@ -256,35 +256,97 @@ async function commandRun(flags: Record<string, string>): Promise<void> {
   process.on('SIGINT', onSignal)
   process.on('SIGTERM', onSignal)
 
-  // A free session is a scarce, per-account resource (daily admission limits),
-  // so a later turn reuses the session this conversation already holds instead
-  // of opening a new one. The TUI behaves the same way: admission happens once
-  // per conversation, not once per message.
+  // A free session belongs to the ACCOUNT, not to a conversation: it lives for
+  // an hour even while idle, and a second admission on a different model is
+  // refused with `model_locked` until that hour ends. So every turn first looks
+  // at the account's live session and reuses it — the TUI does the same — and
+  // only a deliberate model switch ends it before admitting the picked model.
   const saved = readStateFile(flags.state)
+  const pinned = Boolean(flags.model?.trim())
   let session: Awaited<ReturnType<typeof callFreebuffSession>> | null = null
-  const held = saved?.session?.instanceId
-  if (held) {
+
+  const liveSession = async (instanceId?: string) => {
     try {
       const current = await callFreebuffSession('GET', token, {
-        instanceId: held,
+        ...(instanceId ? { instanceId } : {}),
         signal: abort.signal,
       })
-      if (
-        current.status === 'active' &&
-        (!current.model || current.model === selection || current.model === saved?.session?.model)
-      ) {
-        session = current
-      }
+      return current.status === 'active' && current.instanceId ? current : null
     } catch {
-      // Expired or superseded: admit a fresh session below.
+      // Expired, superseded, or offline: fall through to a fresh admission.
+      return null
     }
   }
+
+  const endSession = async (instanceId: string): Promise<boolean> => {
+    try {
+      const ended = await callFreebuffSession('DELETE', token, {
+        instanceId,
+        signal: abort.signal,
+      })
+      // `none` means the row was already gone: nothing is holding the slot.
+      return ended.status === 'ended' || ended.status === 'none'
+    } catch {
+      return false
+    }
+  }
+
+  const held = saved?.session?.instanceId
+  let live = (held ? await liveSession(held) : null) ?? (await liveSession())
+  if (live) {
+    const liveModel = live.model
+    // Without a pinned model there is nothing to switch: the live hour is the
+    // account's one session and is reused as it is.
+    const keep =
+      !pinned ||
+      !liveModel ||
+      liveModel === selection ||
+      liveModel === saved?.session?.model
+    if (keep || !(await endSession(live.instanceId!))) {
+      session = live
+    }
+  }
+
   if (!session) {
     try {
       session = await callFreebuffSession('POST', token, {
         model: selection,
         signal: abort.signal,
       })
+      // Something else admitted a session between the read above and this POST:
+      // end it and retry the picked model once.
+      if (session.status === 'model_locked') {
+        const locked = session
+        const current = await liveSession()
+        if (current?.instanceId && (await endSession(current.instanceId))) {
+          session = await callFreebuffSession('POST', token, {
+            model: locked.requestedModel || selection,
+            signal: abort.signal,
+          })
+        }
+      }
+      // A model that is closed right now (its daily window, a spent trial) is
+      // not a failure worth ending the turn on: move to the account's fallback
+      // model once, the way the TUI's picker does.
+      if (
+        session.status === 'model_unavailable' &&
+        !session.dailyLimitReached &&
+        !session.updateRequired &&
+        !session.purchasesPaused
+      ) {
+        const fallback = directory.fallbackModelId
+        if (fallback && fallback !== (session.requestedModel || selection)) {
+          process.stderr.write(
+            `[antigem] ${session.requestedModel || selection} is not available right now, using ${fallback}\n`,
+          )
+          useFreebuffModelStore.getState().setSelectedModel(fallback)
+          selection = useFreebuffModelStore.getState().selectedModel
+          session = await callFreebuffSession('POST', token, {
+            model: selection,
+            signal: abort.signal,
+          })
+        }
+      }
     } catch (error) {
       fail(error instanceof Error ? error.message : String(error), 'session_failed')
     }
@@ -296,9 +358,16 @@ async function commandRun(flags: Record<string, string>): Promise<void> {
       status: session.status,
       message: 'message' in session ? session.message : undefined,
       model: 'model' in session ? session.model : undefined,
+      requestedModel: 'requestedModel' in session ? session.requestedModel : selection,
+      currentModel: 'currentModel' in session ? session.currentModel : undefined,
+      availableHours: 'availableHours' in session ? session.availableHours : undefined,
     })
     process.exit(1)
   }
+
+  // The admission may have landed on the model the account already had running.
+  selection = session.model || selection
+  useFreebuffModelStore.getState().setSelectedModel(selection)
 
   const instanceId = session.instanceId
   emit({

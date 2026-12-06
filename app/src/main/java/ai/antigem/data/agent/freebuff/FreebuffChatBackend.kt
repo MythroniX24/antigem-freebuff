@@ -119,9 +119,9 @@ class FreebuffChatBackend(
         _conversations.value = chats.conversations()
         refreshSlashCommands()
         backendScope.launch {
-            // First use on this phone: unpack the bundled host and CLI, and make sure Node.js is there.
-            if (!FreebuffRuntime.isInstalled(application) ||
-                !FreebuffRuntime.isCliInstalled(application) ||
+            // First use on this phone, and the first start after an APK update: unpack the bundled
+            // host and CLI (a rebuilt zip is detected by its digest), and make sure Node.js is there.
+            if (!FreebuffRuntime.isUpToDate(application) ||
                 !FreebuffRuntime.nodeBinary(application).isFile
             ) {
                 prepareRuntime()
@@ -157,13 +157,14 @@ class FreebuffChatBackend(
      */
     suspend fun prepareRuntime(force: Boolean = false): String {
         val hadRuntime = FreebuffRuntime.isInstalled(application)
+        val wasUpToDate = FreebuffRuntime.isUpToDate(application)
         _install.value = FreebuffInstallState(busy = true, message = "Installing the Freebuff runtime…")
         val result = FreebuffRuntime.ensure(application, force = force)
         _install.value = FreebuffInstallState(busy = false, message = result.message)
         if (result.ok) {
-            // The bridge builds its command (including --freebuff-host) when it starts: a server that was already
-            // running before the runtime existed has to be restarted once to find it.
-            if (!hadRuntime || force) {
+            // The bridge builds its command (including --freebuff-host) when it starts, and a running
+            // host keeps the code it loaded: restart the server for a new runtime or a new package.
+            if (!hadRuntime || force || !wasUpToDate) {
                 runCatching { ai.antigem.data.local.LocalServerManager.restartServer(application) }
             }
             runCatching { refreshRuntime() }

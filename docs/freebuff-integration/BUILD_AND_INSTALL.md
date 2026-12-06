@@ -7,13 +7,13 @@ The Freebuff CLI is pinned to a commit in `freebuff_cli/build.sh`
 
 1. Edit `FREEBUFF_COMMIT` in `freebuff_cli/build.sh`.
 2. Run `freebuff_cli/build.sh` locally to regenerate `freebuff_cli.zip`.
-3. Rebuild the APK. The CLI install is stamped with the bundled package's own
-   SHA-256 plus the version name, so a rebuilt zip replaces the package on the
-   phone even when `versionName` was not bumped (the host is still stamped with
-   the version name alone).
-4. On the phone, Settings → Freebuff → "Reinstall / update runtime" pulls the
-   bundled versions immediately (no app update needed for the host, but the CLI
-   zip must already be in the APK's assets).
+3. Rebuild the APK. Both packages (the host zip and the CLI zip) are stamped
+   with their own SHA-256 plus the version name, so a rebuilt zip replaces the
+   installed one even when `versionName` was not bumped.
+4. Installing that APK is enough: opening a Freebuff chat compares both stamps
+   and reinstalls the runtime (restarting the local server so the new host
+   code is the one running). Settings → Freebuff → "Reinstall / update
+   runtime" does the same on demand.
 
 The CLI reports its own version in `status` (shown as "CLI version" in Settings).
 
@@ -28,6 +28,30 @@ server cannot resume your session" and every turn failed with the message
 "This server cannot safely start or resume your session yet …". Model-catalog
 reads were unaffected — GETs follow the redirect — which is why the picker
 loaded while no reply ever arrived.
+
+### A free session belongs to the account, not to a chat
+
+Free mode admits **one** session per account, and it stays active for an hour
+even while idle. A second admission on a different model is refused with
+`model_locked` (HTTP 409), which older headless builds reported verbatim as
+"Freebuff could not start a session (model_locked)" — the sign-in and the model
+catalog still worked, so it looked like the chat was broken.
+
+`headless.ts` now does what the TUI does on every turn:
+
+1. Read the account's live session (`GET /api/v1/freebuff/session`): first with
+   the conversation's own instance id, then without one, so a session another
+   run (or a previous install) left behind is found too.
+2. Reuse it when the turn has no pinned model, or when it already runs the
+   pinned one.
+3. Otherwise end it (`DELETE`, the deliberate model-switch flow) and admit the
+   picked model.
+4. If the POST still races into `model_locked`, read the live session again,
+   end it and retry once. A `model_unavailable` answer falls back once to the
+   catalog's fallback model; a spent daily limit or a paused purchase does not.
+
+The host turns every remaining refusal status into a sentence with the next
+step (`freebuff_host/src/cli.mjs`, `sessionFailureMessage`).
 
 ## What runs where
 

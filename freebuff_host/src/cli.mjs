@@ -26,6 +26,56 @@ import { HostError, RequestError } from './errors.mjs'
 const LOGIN_TIMEOUT_MS = 10 * 60 * 1000
 
 /**
+ * What a refused admission means for the person reading it.
+ *
+ * Freebuff hands back a status code rather than prose for most refusals, and
+ * "could not start a session (model_locked)" reads like a bug. Every status the
+ * session route can answer with gets the next step spelled out; the server's
+ * own message wins when it sent one.
+ *
+ * @param {any} line the CLI's `antigem_session` line
+ */
+function sessionFailureMessage(line) {
+  if (line.message) return line.message
+  const requested = line.requestedModel || 'the chosen model'
+  switch (line.status) {
+    case 'model_locked':
+      return (
+        `Freebuff is already in a session on ${line.currentModel || 'another model'}, ` +
+        `and the switch to ${requested} did not go through. A free session lasts an hour: ` +
+        'wait for it to end, or end it in Freebuff, then try again.'
+      )
+    case 'model_unavailable':
+      return (
+        `${requested} is not available right now` +
+        (line.availableHours ? `: ${line.availableHours}` : '') +
+        '. Pick another model in Settings → Freebuff.'
+      )
+    case 'rate_limited':
+      return (
+        'This account has used its free Freebuff sessions for now. ' +
+        'Try again after the free window resets, or pick another model.'
+      )
+    case 'spend_limited':
+      return 'The Freebucks balance for this account is spent for now. Try again later, or pick another model.'
+    case 'ip_capped':
+      return 'Too many Freebuff accounts on this network hold a session. Wait for one to end, then try again.'
+    case 'country_blocked':
+      return 'Freebuff free mode is not available from this network’s country. Try another network or a direct connection.'
+    case 'banned':
+      return 'This Freebuff account is blocked from starting sessions.'
+    case 'premium_slot_taken':
+    case 'purchase_in_use':
+    case 'purchase_capacity':
+      return 'This Freebuff session is already in use elsewhere. End it there (or wait for the hour to end), then try again.'
+    case 'superseded':
+      return 'Another Freebuff client took over this session. Send the message again to start a new one.'
+    default:
+      return `Freebuff could not start a session (${line.status}).`
+  }
+}
+
+/**
  * @param {object} options
  * @param {string} options.dir folder holding the CLI's headless.js
  * @param {string} [options.node] node binary (default: this process's node)
@@ -301,7 +351,7 @@ export function createCli(options) {
                 break
               case 'antigem_session':
                 failure = new HostError(
-                  line.message || `Freebuff could not start a session (${line.status}).`,
+                  sessionFailureMessage(line),
                   429,
                   line.status === 'rate_limited' ? 'rate_limited' : 'session_unavailable'
                 )

@@ -66,12 +66,14 @@ object FreebuffRuntime {
 
     /**
      * Unpacks [ASSET] into [hostDir]. An app update re-unpacks it (the stamp is
-     * the build's version name), so the runtime always matches the APK.
+     * the build's version name), and a rebuilt host zip replaces it even when
+     * the version name did not change (the stamp carries its digest too), so
+     * the runtime always matches the APK.
      */
     suspend fun install(context: Context, force: Boolean = false): Result = withContext(Dispatchers.IO) {
         val target = hostDir(context)
         val stamp = File(target, STAMP)
-        val wanted = BuildConfig.VERSION_NAME
+        val wanted = hostStamp(context) ?: BuildConfig.VERSION_NAME
         if (!force && isInstalled(context) && stamp.isFile && stamp.readText().trim() == wanted) {
             return@withContext Result(true, "The Freebuff runtime is installed.")
         }
@@ -181,6 +183,35 @@ object FreebuffRuntime {
         digest.digest().joinToString("") { byte -> "%02x".format(byte) }
     }.getOrNull()
 
+    /** The stamp the bundled host should carry on this build. */
+    private fun hostStamp(context: Context): String? {
+        val digest = assetDigest(context, ASSET)?.take(16) ?: return null
+        return "${BuildConfig.VERSION_NAME}:$digest"
+    }
+
+    /** The stamp the bundled CLI should carry on this build. */
+    private fun cliStamp(context: Context): String? {
+        val digest = assetDigest(context, CLI_ASSET)?.take(16) ?: return null
+        return "${BuildConfig.VERSION_NAME}:$digest"
+    }
+
+    /**
+     * Both packages are installed and carry this build's stamps.
+     *
+     * Without this, a rebuilt `freebuff_host.zip` (or CLI) only reached the
+     * phone when the user tapped "Reinstall / update runtime": the host stamp
+     * used to be the version name alone, so shipping a host fix needed a
+     * version bump nobody would remember.
+     */
+    fun isUpToDate(context: Context): Boolean {
+        val hostMark = File(hostDir(context), STAMP)
+        if (!isInstalled(context) || !hostMark.isFile) return false
+        if (hostMark.readText().trim() != hostStamp(context)) return false
+        val cliMark = File(cliDir(context), STAMP)
+        if (!isCliInstalled(context) || !cliMark.isFile) return false
+        return cliMark.readText().trim() == cliStamp(context)
+    }
+
     /**
      * Unpacks the Freebuff CLI package into [cliDir]. The stamp carries the
      * bundled package's digest, so a rebuilt CLI replaces the installed one
@@ -189,8 +220,7 @@ object FreebuffRuntime {
     suspend fun installCli(context: Context, force: Boolean = false): Result = withContext(Dispatchers.IO) {
         val target = cliDir(context)
         val stamp = File(target, STAMP)
-        val digest = assetDigest(context, CLI_ASSET)?.take(16) ?: "missing"
-        val wanted = "${BuildConfig.VERSION_NAME}:$digest"
+        val wanted = cliStamp(context) ?: "${BuildConfig.VERSION_NAME}:missing"
         if (!force && isCliInstalled(context) && stamp.isFile && stamp.readText().trim() == wanted) {
             return@withContext Result(true, "The Freebuff CLI is installed.")
         }

@@ -30,6 +30,8 @@ if (command === 'status') {
   }, 150)
 } else if (command === 'logout') {
   json({ type: 'antigem_logout', ok: true })
+} else if (command === 'run' && args.includes('session-locked')) {
+  json({ type: 'antigem_session', status: 'model_locked', currentModel: 'deepseek/deepseek-v4-flash', requestedModel: 'z-ai/glm-5.3-flash' })
 } else if (command === 'run') {
   json({ type: 'antigem_ready', session: { instanceId: 'inst-1', modelKey: 'row-1' } })
   json({ type: 'antigem_event', event: { type: 'text', text: 'hello from the CLI' } })
@@ -118,6 +120,20 @@ test('a turn with no key runs on the CLI and streams its events', async () => {
   assert.match(text, /"type":"text","text":"hello from the CLI"/)
   assert.match(text, /event: run_finished/)
   assert.match(text, /"cancelled":false/)
+})
+
+test('a model-locked admission names the session and the next step', async () => {
+  const response = await fetch(`${baseUrl}/v1/runs`, {
+    method: 'POST',
+    headers: auth({ 'content-type': 'application/json' }),
+    body: JSON.stringify({ sessionId: 'chat-locked', prompt: 'session-locked', cwd: workspace }),
+  })
+  assert.equal(response.status, 200)
+  const text = await response.text()
+  assert.match(text, /event: run_error/)
+  assert.match(text, /already in a session on deepseek\/deepseek-v4-flash/)
+  assert.match(text, /switch to z-ai\/glm-5.3-flash/)
+  assert.doesNotMatch(text, /could not start a session \(model_locked\)/)
 })
 
 test('signing out clears the CLI account', async () => {
