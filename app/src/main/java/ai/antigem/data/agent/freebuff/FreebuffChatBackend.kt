@@ -11,11 +11,13 @@ import ai.antigem.domain.model.MessageRole
 import ai.antigem.domain.model.ToolCall
 import ai.antigem.domain.model.ToolType
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.jsonObject
@@ -121,9 +123,9 @@ class FreebuffChatBackend(
         backendScope.launch {
             // First use on this phone, and the first start after an APK update: unpack the bundled
             // host and CLI (a rebuilt zip is detected by its digest), and make sure Node.js is there.
-            if (!FreebuffRuntime.isUpToDate(application) ||
-                !FreebuffRuntime.nodeBinary(application).isFile
-            ) {
+            // Hashing the bundled zips reads tens of megabytes, so it never runs on the main thread.
+            val upToDate = withContext(Dispatchers.IO) { FreebuffRuntime.isUpToDate(application) }
+            if (!upToDate || !FreebuffRuntime.nodeBinary(application).isFile) {
                 prepareRuntime()
             }
             refreshRuntime()
@@ -157,7 +159,7 @@ class FreebuffChatBackend(
      */
     suspend fun prepareRuntime(force: Boolean = false): String {
         val hadRuntime = FreebuffRuntime.isInstalled(application)
-        val wasUpToDate = FreebuffRuntime.isUpToDate(application)
+        val wasUpToDate = withContext(Dispatchers.IO) { FreebuffRuntime.isUpToDate(application) }
         _install.value = FreebuffInstallState(busy = true, message = "Installing the Freebuff runtime…")
         val result = FreebuffRuntime.ensure(application, force = force)
         _install.value = FreebuffInstallState(busy = false, message = result.message)
