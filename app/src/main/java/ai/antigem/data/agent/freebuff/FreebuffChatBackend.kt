@@ -354,14 +354,14 @@ class FreebuffChatBackend(
                         is FreebuffEvent.ApprovalAnswered -> Unit
                         is FreebuffEvent.Finished -> updateAssistant { it.copy(isStreaming = false) }
                         is FreebuffEvent.Failed -> {
-                            _conversationError.value = event.message
+                            _conversationError.value = friendlyFreebuffError(event.message)
                             updateAssistant { it.copy(isStreaming = false) }
                         }
                         FreebuffEvent.Ignored -> Unit
                     }
                 }
             } catch (e: Exception) {
-                _conversationError.value = e.message ?: "The Freebuff turn failed."
+                _conversationError.value = friendlyFreebuffError(e.message) ?: "The Freebuff turn failed."
             } finally {
                 _isStreaming.value = false
                 _pendingApprovals.value = emptyList()
@@ -756,13 +756,33 @@ class FreebuffChatBackend(
                 failed = e.message
             }
             val turnOk = failed == null && text.isNotBlank()
-            record("Test turn", turnOk, failed ?: text.trim().take(80).ifBlank { "no output" })
+            record(
+                "Test turn",
+                turnOk,
+                friendlyFreebuffError(failed) ?: text.trim().take(80).ifBlank { "no output" }
+            )
             runCatching { client.deleteSession(sessionId) }
         } else {
             record("Test turn", false, "skipped (not signed in)")
         }
 
         return steps to log.toString()
+    }
+
+    /**
+     * A server refusal translated into the one step that fixes it here.
+     *
+     * "This server cannot safely start or resume your session yet" is what
+     * Freebuff answers when its admission route is missing behind the origin
+     * the CLI talks to; on the phone that is always a stale bundled CLI, so
+     * the message names the button that reinstalls this build's package.
+     */
+    private fun friendlyFreebuffError(message: String?): String? {
+        if (message == null) return null
+        if (!message.contains("cannot safely start or resume", ignoreCase = true)) return message
+        return message.trimEnd() +
+            "\n\nThis phone is running an older Freebuff CLI package. Open Settings → Freebuff " +
+            "and tap \"Reinstall / update runtime\" (it installs the CLI bundled with this build), then try again."
     }
 
     /** The folder a fresh chat works in (shown by the agent sheet). */

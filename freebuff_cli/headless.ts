@@ -58,7 +58,7 @@ import type { User } from '../utils/auth'
 import type { PrintModeEvent } from '@codebuff/common/types/print-mode'
 import type { RunState } from '@codebuff/sdk'
 
-const VERSION = 'antigem-1'
+const VERSION = 'antigem-2'
 
 type Json = Record<string, unknown>
 

@@ -7,6 +7,7 @@ import ai.antigem.data.local.LocalEnvironmentManager
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.security.MessageDigest
 import java.util.zip.ZipInputStream
 
 /**
@@ -159,13 +160,37 @@ object FreebuffRuntime {
         }
 
     /**
-     * Unpacks the Freebuff CLI package into [cliDir]. Like the host it is
-     * version-stamped, so an app update replaces it.
+     * The bundled CLI package's own fingerprint.
+     *
+     * The stamp used to be the app's version name, so rebuilding
+     * `freebuff_cli.zip` without bumping `versionName` left the phone running
+     * the previous bundle — including a bundle that still sent its session
+     * calls to the old host. Hashing the asset means any rebuilt package is
+     * installed on the next app start, with nothing to remember to bump.
+     */
+    private fun assetDigest(context: Context, name: String): String? = runCatching {
+        val digest = MessageDigest.getInstance("SHA-256")
+        context.assets.open(name).use { input ->
+            val buffer = ByteArray(64 * 1024)
+            while (true) {
+                val read = input.read(buffer)
+                if (read <= 0) break
+                digest.update(buffer, 0, read)
+            }
+        }
+        digest.digest().joinToString("") { byte -> "%02x".format(byte) }
+    }.getOrNull()
+
+    /**
+     * Unpacks the Freebuff CLI package into [cliDir]. The stamp carries the
+     * bundled package's digest, so a rebuilt CLI replaces the installed one
+     * even when the app's version name did not change.
      */
     suspend fun installCli(context: Context, force: Boolean = false): Result = withContext(Dispatchers.IO) {
         val target = cliDir(context)
         val stamp = File(target, STAMP)
-        val wanted = BuildConfig.VERSION_NAME
+        val digest = assetDigest(context, CLI_ASSET)?.take(16) ?: "missing"
+        val wanted = "${BuildConfig.VERSION_NAME}:$digest"
         if (!force && isCliInstalled(context) && stamp.isFile && stamp.readText().trim() == wanted) {
             return@withContext Result(true, "The Freebuff CLI is installed.")
         }
@@ -206,7 +231,7 @@ object FreebuffRuntime {
                 )
             }
             stamp.writeText(wanted)
-            Log.d(TAG, "Freebuff CLI unpacked into ${target.absolutePath}")
+            Log.d(TAG, "Freebuff CLI unpacked into ${target.absolutePath} ($wanted)")
             Result(true, "The Freebuff CLI is installed (${target.absolutePath}).")
         } catch (e: Exception) {
             Log.e(TAG, "unpacking the Freebuff CLI failed", e)

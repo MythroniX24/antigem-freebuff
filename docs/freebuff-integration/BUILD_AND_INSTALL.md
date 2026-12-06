@@ -7,13 +7,27 @@ The Freebuff CLI is pinned to a commit in `freebuff_cli/build.sh`
 
 1. Edit `FREEBUFF_COMMIT` in `freebuff_cli/build.sh`.
 2. Run `freebuff_cli/build.sh` locally to regenerate `freebuff_cli.zip`.
-3. Bump the app version and rebuild the APK (the runtime + CLI are version-stamped,
-   so an app update replaces both on the phone).
+3. Rebuild the APK. The CLI install is stamped with the bundled package's own
+   SHA-256 plus the version name, so a rebuilt zip replaces the package on the
+   phone even when `versionName` was not bumped (the host is still stamped with
+   the version name alone).
 4. On the phone, Settings → Freebuff → "Reinstall / update runtime" pulls the
    bundled versions immediately (no app update needed for the host, but the CLI
    zip must already be in the APK's assets).
 
 The CLI reports its own version in `status` (shown as "CLI version" in Settings).
+
+### The API origin matters: `www.codebuff.com`, not `codebuff.com`
+
+The build pins `process.env.NEXT_PUBLIC_CODEBUFF_APP_URL`, which is the origin
+the CLI's session calls go to. It must be `https://www.codebuff.com`: the bare
+`codebuff.com` answers a 301 to `www`, and because `fetch` re-issues a redirected
+POST as a GET, free-mode admission (`POST /api/v1/freebuff/session/admission`)
+arrived as a GET and came back 405. The CLI reads 404/405 on that POST as "this
+server cannot resume your session" and every turn failed with the message
+"This server cannot safely start or resume your session yet …". Model-catalog
+reads were unaffected — GETs follow the redirect — which is why the picker
+loaded while no reply ever arrived.
 
 ## What runs where
 
