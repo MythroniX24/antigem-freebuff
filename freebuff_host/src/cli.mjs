@@ -25,6 +25,12 @@ import { HostError, RequestError } from './errors.mjs'
 /** How long a login process may wait for the browser before it is dropped. */
 const LOGIN_TIMEOUT_MS = 10 * 60 * 1000
 
+/** A prompt is never written to the debug log in full: its first line is enough. */
+function promptPreview(prompt) {
+  const text = String(prompt ?? '').replace(/\s+/g, ' ').trim()
+  return text.length > 120 ? `${text.slice(0, 120)}…` : text
+}
+
 /**
  * What a refused admission means for the person reading it.
  *
@@ -80,12 +86,14 @@ function sessionFailureMessage(line) {
  * @param {string} options.dir folder holding the CLI's headless.js
  * @param {string} [options.node] node binary (default: this process's node)
  * @param {string} [options.stateDir] where per-session run states live
+ * @param {(tag: string, message: string) => void} [options.record] debug-log sink
  */
 export function createCli(options) {
   const dir = options.dir ?? ''
   const node = options.node || process.execPath
   const stateDir = options.stateDir ?? ''
   const entry = dir ? path.join(dir, 'headless.js') : ''
+  const record = typeof options.record === 'function' ? options.record : () => {}
 
   /** @type {{child: import('node:child_process').ChildProcess, state: any}|null} */
   let login = null
@@ -109,11 +117,13 @@ export function createCli(options) {
    */
   function spawnCli(args, handlers) {
     requireCli()
+    const cwd = handlers.cwd || process.cwd()
     const child = spawn(node, [entry, ...args], {
-      cwd: handlers.cwd || process.cwd(),
+      cwd,
       stdio: ['ignore', 'pipe', 'pipe'],
       env: { ...process.env, FREEBUFF_MODE: 'true' },
     })
+    record('cli', `${args[0]} (pid ${child.pid ?? '?'}) in ${cwd}`)
     let buffered = ''
     let stderr = ''
     child.stdout.setEncoding('utf8')
@@ -128,8 +138,10 @@ export function createCli(options) {
         try {
           parsed = JSON.parse(line)
         } catch {
+          record('cli.stdout', `not JSON: ${line.slice(0, 300)}`)
           continue
         }
+        record('cli.stdout', String(parsed?.type ?? 'line'))
         try {
           handlers.onLine(parsed)
         } catch {
@@ -140,8 +152,26 @@ export function createCli(options) {
     child.stderr.setEncoding('utf8')
     child.stderr.on('data', (chunk) => {
       stderr = (stderr + chunk).slice(-4000)
+      for (const line of String(chunk).split('\n')) {
+        if (line.trim()) record('cli.stderr', line.trim().slice(0, 2000))
+      }
+    })
+    child.on('error', (error) => record('cli.error', error instanceof Error ? error.stack || error.message : String(error)))
+    child.on('close', (code, signal) => {
+      record('cli.exit', `${args[0]} exited with ${code ?? 'null'}${signal ? ` (${signal})` : ''}`)
     })
     return { child, stderr: () => stderr }
+  }
+
+  /**
+   * The CLI's own environment probe for the app's debug console.
+   * @param {string} [cwd]
+   */
+  async function doctor(cwd) {
+    const args = ['doctor']
+    if (cwd) args.push('--cwd', cwd)
+    const result = await collect(args)
+    return result?.type === 'antigem_doctor' ? result : { type: 'antigem_doctor', error: 'The CLI did not answer the probe.' }
   }
 
   /**
@@ -160,6 +190,7 @@ export function createCli(options) {
         proc = spawnCli(args, {
           onLine: (line) => {
             if (line.type === 'antigem_error') {
+              if (line.detail) record('cli.failure', String(line.detail).slice(0, 2000))
               failure = new HostError(line.message || 'The Freebuff CLI failed.', 400, line.code || 'cli_error')
             } else {
               last = line
@@ -331,6 +362,17 @@ export function createCli(options) {
     if (req.model) args.push('--model', req.model)
     if (req.effort) args.push('--effort', req.effort)
     if (stateFile) args.push('--state', stateFile)
+    record(
+      'run.start',
+      JSON.stringify({
+        sessionId: req.sessionId,
+        cwd: req.cwd,
+        model: req.model ?? null,
+        effort: req.effort ?? null,
+        resumed: Boolean(stateFile),
+        prompt: promptPreview(req.prompt),
+      }),
+    )
 
     return new Promise((resolve, reject) => {
       /** @type {any} */
@@ -347,9 +389,15 @@ export function createCli(options) {
                 if (line.event && typeof line.event === 'object') req.emit(line.event)
                 break
               case 'antigem_ready':
-                // The session's model is already announced by run_started.
+                // The session's model is already announced by run_started; the
+                // debug console still wants the root the CLI selected.
+                record(
+                  'run.ready',
+                  JSON.stringify({ model: line.session?.model ?? null, projectRoot: line.projectRoot ?? null }),
+                )
                 break
               case 'antigem_session':
+                record('run.session', JSON.stringify(line).slice(0, 1000))
                 failure = new HostError(
                   sessionFailureMessage(line),
                   429,
@@ -360,6 +408,7 @@ export function createCli(options) {
                 done = line
                 break
               case 'antigem_error':
+                if (line.detail) record('run.failure', String(line.detail).slice(0, 3000))
                 failure = new HostError(line.message || 'The Freebuff turn failed.', 502, line.code || 'run_failed')
                 break
               default:
@@ -412,5 +461,5 @@ export function createCli(options) {
     }
   }
 
-  return { available, status, startLogin, loginStatus, logout, models, run, stateFileFor, deleteSession }
+  return { available, status, startLogin, loginStatus, logout, models, doctor, run, stateFileFor, deleteSession }
 }

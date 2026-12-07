@@ -111,6 +111,10 @@ class FreebuffChatBackend(
     /** What the on-device runtime install is doing, for the settings page. */
     val install: StateFlow<FreebuffInstallState> = _install.asStateFlow()
 
+    private val _debugLines = MutableStateFlow<List<FreebuffDebugLine>>(emptyList())
+    /** The live activity log the debug console shows (newest last, bounded). */
+    val debugLines: StateFlow<List<FreebuffDebugLine>> = _debugLines.asStateFlow()
+
     private var turnJob: Job? = null
     private var openId: String? = null
 
@@ -118,6 +122,7 @@ class FreebuffChatBackend(
 
     /** Called when the Freebuff agent is enabled: load the history and the runtime's state. */
     fun start() {
+        debug("lifecycle", "start(): loading chats and checking the runtime packages")
         _conversations.value = chats.conversations()
         refreshSlashCommands()
         backendScope.launch {
@@ -125,6 +130,7 @@ class FreebuffChatBackend(
             // host and CLI (a rebuilt zip is detected by its digest), and make sure Node.js is there.
             // Hashing the bundled zips reads tens of megabytes, so it never runs on the main thread.
             val upToDate = withContext(Dispatchers.IO) { FreebuffRuntime.isUpToDate(application) }
+            debug("runtime", if (upToDate) "host and CLI packages match this build" else "packages are missing or stale, reinstalling")
             if (!upToDate || !FreebuffRuntime.nodeBinary(application).isFile) {
                 prepareRuntime()
             }
@@ -160,8 +166,10 @@ class FreebuffChatBackend(
     suspend fun prepareRuntime(force: Boolean = false): String {
         val hadRuntime = FreebuffRuntime.isInstalled(application)
         val wasUpToDate = withContext(Dispatchers.IO) { FreebuffRuntime.isUpToDate(application) }
+        debug("runtime", "preparing the runtime (force=$force, upToDate=$wasUpToDate)")
         _install.value = FreebuffInstallState(busy = true, message = "Installing the Freebuff runtime…")
         val result = FreebuffRuntime.ensure(application, force = force)
+        debug("runtime", result.message)
         _install.value = FreebuffInstallState(busy = false, message = result.message)
         if (result.ok) {
             // The bridge builds its command (including --freebuff-host) when it starts, and a running
@@ -178,6 +186,12 @@ class FreebuffChatBackend(
 
     suspend fun refreshRuntime() {
         _runtime.value = runCatching { client.status() }.getOrNull()
+        _runtime.value?.let { status ->
+            debug(
+                "host",
+                if (status.running) "running on port ${status.port}" else (status.error ?: "not running")
+            )
+        }
     }
 
     /** Reads the model catalog for the signed-in account. */
@@ -206,9 +220,11 @@ class FreebuffChatBackend(
                 _selectedModelId.value = ""
                 prefs.setSelectedModel("")
             }
+            debug("models", "${_availableModels.value.size} model(s) from ${catalog.source}")
             _conversationError.value = null
         } catch (e: Exception) {
             _availableModels.value = emptyList()
+            debug("models", "failed: ${e.message}")
             _conversationError.value = e.message
         } finally {
             _isRefreshingModels.value = false
@@ -221,17 +237,26 @@ class FreebuffChatBackend(
      * nothing secret is ever handled by the app.
      */
     suspend fun signIn(): Result<String> = runCatching {
+        debug("auth", "asking the CLI for a sign-in URL")
         client.startLogin() ?: error("Freebuff did not return a sign-in URL.")
-    }.onFailure { _conversationError.value = it.message }
+    }.onSuccess { debug("auth", "sign-in page opened, waiting for the browser") }
+        .onFailure {
+            debug("auth", "sign-in could not start: ${it.message}")
+            _conversationError.value = it.message
+        }
 
     /** Polls the CLI once: still waiting, or signed in as someone. */
     suspend fun checkSignIn(): Result<FreebuffLogin> = runCatching { client.loginState() }
         .onSuccess { state ->
             if (state.signedIn) {
+                debug("auth", "signed in as ${state.email ?: "(no email reported)"}")
                 prefs.setSignedIn(state.email)
                 refreshModels()
             }
-            if (state.error != null) _conversationError.value = state.error
+            if (state.error != null) {
+                debug("auth", "sign-in failed: ${state.error}")
+                _conversationError.value = state.error
+            }
         }
 
     /** Re-reads the account from the CLI (e.g. after the app was restarted). */
@@ -241,6 +266,8 @@ class FreebuffChatBackend(
                 if (status.signedIn) prefs.setSignedIn(status.email) else prefs.disconnect()
             }
             _cliVersion.value = status.version
+            debug("auth", "CLI version ${status.version ?: "unknown"}, signedIn=${status.signedIn}")
+            status.error?.let { debug("auth", "status error: $it") }
         }
 
     /** Signs out: the CLI deletes its stored credentials. */
@@ -350,13 +377,23 @@ class FreebuffChatBackend(
                     effort = prefs.effort.value.takeIf { it.isNotBlank() }
                 ).collect { event ->
                     when (event) {
-                        is FreebuffEvent.Started -> if (event.model != null) updateAssistant { it.copy(modelId = event.model) }
-                        is FreebuffEvent.Agent -> applyAgentEvent(event.payload, assistantId, ::updateAssistant)
-                        is FreebuffEvent.ApprovalRequested -> _pendingApprovals.value =
-                            _pendingApprovals.value + FreebuffApproval(event.id, event.title, event.command, event.cwd)
-                        is FreebuffEvent.ApprovalAnswered -> Unit
+                        is FreebuffEvent.Started -> {
+                            debug("turn", "started for ${event.sessionId} (model ${event.model ?: "default"})")
+                            if (event.model != null) updateAssistant { it.copy(modelId = event.model) }
+                        }
+                        is FreebuffEvent.Agent -> {
+                            debug("event", event.payload.string("type") ?: "unknown")
+                            applyAgentEvent(event.payload, assistantId, ::updateAssistant)
+                        }
+                        is FreebuffEvent.ApprovalRequested -> {
+                            debug("turn", "approval requested: ${event.title} ${event.command}")
+                            _pendingApprovals.value =
+                                _pendingApprovals.value + FreebuffApproval(event.id, event.title, event.command, event.cwd)
+                        }
+                        is FreebuffEvent.ApprovalAnswered -> debug("turn", "approval answered: ${event.decision}")
                         is FreebuffEvent.Finished -> updateAssistant { it.copy(isStreaming = false) }
                         is FreebuffEvent.Failed -> {
+                            debug("turn", "failed: ${event.message}")
                             _conversationError.value = friendlyFreebuffError(event.message)
                             updateAssistant { it.copy(isStreaming = false) }
                         }
@@ -364,6 +401,7 @@ class FreebuffChatBackend(
                     }
                 }
             } catch (e: Exception) {
+                debug("turn", "crashed: ${e.message}")
                 _conversationError.value = friendlyFreebuffError(e.message) ?: "The Freebuff turn failed."
             } finally {
                 _isStreaming.value = false
@@ -691,14 +729,22 @@ class FreebuffChatBackend(
         val detail: String
     )
 
-    /** Runs every check the user can run on this phone without leaving the app. */
+    /**
+     * Runs every check the user can run on this phone without leaving the app.
+     *
+     * Each step names the exact thing that failed, and the log carries the
+     * raw material (paths, versions, the CLI's own probe) a bug report needs.
+     */
     suspend fun runSelfTest(): Pair<List<FreebuffSelfTestStep>, String> {
         val steps = mutableListOf<FreebuffSelfTestStep>()
         val log = StringBuilder()
         fun record(name: String, ok: Boolean, detail: String) {
             steps += FreebuffSelfTestStep(name, ok, detail)
             log.appendLine("[$name] ${if (ok) "PASS" else "FAIL"}: $detail")
+            debug("self-test", "$name ${if (ok) "PASS" else "FAIL"}: $detail")
         }
+
+        debug("self-test", "starting all checks")
 
         val cliInstalled = FreebuffRuntime.isCliInstalled(application)
         record(
@@ -708,13 +754,40 @@ class FreebuffChatBackend(
             else "not installed — tap \"Install runtime\""
         )
 
+        // A stale package is the usual reason a fixed bug still shows up: the
+        // phone keeps running the old host/CLI until both stamps match.
+        val upToDate = withContext(Dispatchers.IO) { FreebuffRuntime.isUpToDate(application) }
+        record(
+            "Runtime packages",
+            upToDate,
+            if (upToDate) "the installed host and CLI match this build's assets"
+            else "stale or missing — reopen the app, or tap \"Reinstall / update runtime\""
+        )
+
         val nodeBinary = FreebuffRuntime.nodeBinary(application)
         val node = nodeBinary.isFile
+        val nodeVersion = if (node) FreebuffRuntime.nodeVersion(application) else null
         record(
             "Node.js",
             node,
-            if (node) nodeBinary.absolutePath else "missing — install the Linux environment first"
+            if (node) nodeBinary.absolutePath + (nodeVersion?.let { " ($it)" } ?: "")
+            else "missing — install the Linux environment first"
         )
+
+        val workspace = prefs.workspace.value
+        if (workspace.isBlank()) {
+            record("Workspace", true, "no folder chosen: the runtime works in its own project folder")
+        } else {
+            val folder = java.io.File(workspace)
+            val ok = folder.isDirectory && folder.canWrite()
+            record(
+                "Workspace",
+                ok,
+                if (ok) "$workspace (exists, writable)"
+                else if (!folder.exists()) "$workspace does not exist on this phone"
+                else "$workspace is not writable"
+            )
+        }
 
         val status = runCatching { client.status() }.getOrNull()
         val hostOk = status != null && status.running
@@ -735,15 +808,58 @@ class FreebuffChatBackend(
         )
 
         if (signedIn) {
+            val catalog = runCatching { client.catalog() }.getOrNull()
+            record(
+                "Model catalog",
+                catalog != null && catalog.models.isNotEmpty(),
+                catalog?.let { "${it.models.size} model(s) from ${it.source}" }
+                    ?: "the CLI did not return the account's models"
+            )
+
+            // The CLI's own probe: it reports the project root it selected and
+            // whether its engine sees the same one (the "Project root not set"
+            // failure), plus the account's live free session.
+            val report = runCatching { client.debugReport(workspace) }.getOrNull()
+            val doctor = report?.doctor
+            val root = doctor?.string("projectRoot")
+            val shared = doctor?.bool("projectRootShared") == true
+            // An older CLI has no `engineSeesRoot`; only a reported `false` fails.
+            val engineSeesRoot = doctor?.string("engineSeesRoot") != "false"
+            val doctorOk = doctor != null && !root.isNullOrBlank() && shared && engineSeesRoot
+            record(
+                "CLI probe (doctor)",
+                doctorOk,
+                when {
+                    doctor == null -> report?.error ?: "the CLI did not answer the probe"
+                    !root.isNullOrBlank() && !shared ->
+                        "the CLI set $root, but its engine sees another root — this is the \"Project root not set\" bug; update the runtime"
+                    root.isNullOrBlank() ->
+                        "the CLI did not select a project root: " +
+                            (doctor.string("projectRootError") ?: "no reason reported")
+                    !engineSeesRoot ->
+                        "the CLI set $root but its engine cannot read it: " +
+                            (doctor.string("engineError") ?: "no reason reported")
+                    else -> "project root $root" +
+                        (doctor.string("version")?.let { ", CLI $it" } ?: "") +
+                        (doctor["session"]?.let { ", session " + ((it as? JsonObject)?.string("status") ?: "—") } ?: "")
+                }
+            )
+            doctor?.let { log.appendLine("[Doctor] ${it}") }
+            report?.hostLog?.takeIf { it.isNotEmpty() }?.let { entries ->
+                log.appendLine("[Host log]")
+                entries.takeLast(60).forEach { log.appendLine(it) }
+            }
+
             val sessionId = "selftest-" + System.currentTimeMillis()
             var text = ""
             var failed: String? = null
+            debug("self-test", "sending one tiny turn")
             try {
                 client.run(
                     sessionId = sessionId,
                     prompt = "Reply with exactly: OK",
                     model = null,
-                    workspace = prefs.workspace.value.ifBlank { "" },
+                    workspace = workspace,
                     effort = null
                 ).collect { event ->
                     when (event) {
@@ -766,11 +882,26 @@ class FreebuffChatBackend(
             )
             runCatching { client.deleteSession(sessionId) }
         } else {
+            record("Model catalog", false, "skipped (not signed in)")
+            record("CLI probe (doctor)", false, "skipped (not signed in)")
             record("Test turn", false, "skipped (not signed in)")
         }
 
         return steps to log.toString()
     }
+
+    /** Adds one line to the debug console's activity log (bounded to 500). */
+    fun debug(tag: String, message: String) {
+        val line = FreebuffDebugLine(System.currentTimeMillis(), tag, message.take(4000))
+        _debugLines.value = (_debugLines.value + line).takeLast(500)
+    }
+
+    fun clearDebug() {
+        _debugLines.value = emptyList()
+    }
+
+    /** The host environment, the CLI's probe and the host's activity log. */
+    suspend fun debugReport(): FreebuffDebugReport = client.debugReport(prefs.workspace.value)
 
     /**
      * A server refusal translated into the one step that fixes it here.
@@ -782,6 +913,10 @@ class FreebuffChatBackend(
      */
     private fun friendlyFreebuffError(message: String?): String? {
         if (message == null) return null
+        if (message.contains("Project root not set", ignoreCase = true)) {
+            return "The Freebuff CLI did not hand its project folder to the engine. " +
+                "Open Settings → Freebuff and tap \"Reinstall / update runtime\", then send the message again."
+        }
         if (!message.contains("cannot safely start or resume", ignoreCase = true)) return message
         return message.trimEnd() +
             "\n\nThis phone is running an older Freebuff CLI package. Open Settings → Freebuff " +
@@ -836,6 +971,13 @@ class FreebuffChatBackend(
         """.trimIndent()
     }
 }
+
+/** One line of the debug console's activity log. */
+data class FreebuffDebugLine(
+    val at: Long,
+    val tag: String,
+    val message: String
+)
 
 /** What the on-device runtime install is doing (shown in Settings → Freebuff). */
 data class FreebuffInstallState(

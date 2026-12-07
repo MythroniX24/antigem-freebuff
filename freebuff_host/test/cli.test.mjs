@@ -30,6 +30,17 @@ if (command === 'status') {
   }, 150)
 } else if (command === 'logout') {
   json({ type: 'antigem_logout', ok: true })
+} else if (command === 'doctor') {
+  const at = args.indexOf('--cwd')
+  json({
+    type: 'antigem_doctor',
+    version: 'antigem-4',
+    projectRoot: at >= 0 ? args[at + 1] : null,
+    projectRootShared: at >= 0,
+    signedIn: true,
+    catalog: { models: 3, recommended: 'row-1' },
+    session: { status: 'none' },
+  })
 } else if (command === 'run' && args.includes('session-locked')) {
   json({ type: 'antigem_session', status: 'model_locked', currentModel: 'deepseek/deepseek-v4-flash', requestedModel: 'z-ai/glm-5.3-flash' })
 } else if (command === 'run') {
@@ -69,6 +80,33 @@ after(() => host?.close())
 function auth(extra = {}) {
   return { 'x-antigem-token': TOKEN, ...extra }
 }
+
+test('the debug console can ask the CLI for its own probe', async () => {
+  const response = await fetch(
+    `${baseUrl}/v1/debug/doctor?cwd=${encodeURIComponent(workspace)}`,
+    { headers: auth() },
+  )
+  assert.equal(response.status, 200)
+  const body = await response.json()
+  assert.equal(body.type, 'antigem_doctor')
+  assert.equal(body.version, 'antigem-4')
+  // The CLI was asked about the same folder the app would run in, and it
+  // reports that its engine shares the root (the bug the console exists for).
+  assert.equal(body.projectRoot, workspace)
+  assert.equal(body.projectRootShared, true)
+  assert.equal(body.workspace, workspace)
+})
+
+test('the debug console can read the host activity log', async () => {
+  await fetch(`${baseUrl}/v1/debug/env`, { headers: auth() })
+  const response = await fetch(`${baseUrl}/v1/debug/log?limit=50`, { headers: auth() })
+  assert.equal(response.status, 200)
+  const body = await response.json()
+  assert.ok(Array.isArray(body.entries))
+  assert.ok(body.entries.some((entry) => entry.tag === 'http' && entry.message.includes('/v1/debug/env')))
+  assert.ok(body.entries.some((entry) => entry.tag === 'cli' && entry.message.startsWith('doctor')))
+  assert.ok(body.entries.every((entry) => typeof entry.at === 'string'))
+})
 
 test('auth status reports the CLI account', async () => {
   const response = await fetch(`${baseUrl}/v1/auth/status`, { headers: auth() })

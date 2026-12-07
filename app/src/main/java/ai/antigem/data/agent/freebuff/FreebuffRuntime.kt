@@ -196,6 +196,36 @@ object FreebuffRuntime {
     }
 
     /**
+     * The stamp files on disk next to the values this build expects, for the
+     * debug console: a mismatch is why a phone keeps running an old package.
+     */
+    fun stamps(context: Context): String {
+        fun mark(file: File) = runCatching { file.takeIf { it.isFile }?.readText()?.trim() }.getOrNull() ?: "none"
+        val hostMark = mark(File(hostDir(context), STAMP))
+        val cliMark = mark(File(cliDir(context), STAMP))
+        val wantedHost = runCatching { hostStamp(context) }.getOrNull() ?: "unavailable"
+        val wantedCli = runCatching { cliStamp(context) }.getOrNull() ?: "unavailable"
+        return "host installed=$hostMark expected=$wantedHost; cli installed=$cliMark expected=$wantedCli"
+    }
+
+    /** The installed Node.js version (`v22.x`), or null when it cannot be run. */
+    suspend fun nodeVersion(context: Context): String? = withContext(Dispatchers.IO) {
+        val binary = nodeBinary(context)
+        if (!binary.isFile) return@withContext null
+        runCatching {
+            val process = ProcessBuilder(binary.absolutePath, "--version")
+                .redirectErrorStream(true)
+                .start()
+            val output = process.inputStream.bufferedReader().use { it.readText() }.trim()
+            val finished = process.waitFor(5, java.util.concurrent.TimeUnit.SECONDS)
+            if (!finished) process.destroyForcibly()
+            if (!finished) null
+            else output.lineSequence().firstOrNull { it.startsWith("v") }
+                ?: output.take(40).ifBlank { null }
+        }.getOrNull()
+    }
+
+    /**
      * Both packages are installed and carry this build's stamps.
      *
      * Without this, a rebuilt `freebuff_host.zip` (or CLI) only reached the

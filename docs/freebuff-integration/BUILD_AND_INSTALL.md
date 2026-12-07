@@ -53,6 +53,38 @@ catalog still worked, so it looked like the chat was broken.
 The host turns every remaining refusal status into a sentence with the next
 step (`freebuff_host/src/cli.mjs`, `sessionFailureMessage`).
 
+### The CLI's project root exists twice in the bundle
+
+The headless entry imports `cli/src/project-files.ts` by relative path, and a
+second copy of the same file is reached through the workspace's package path
+(`@codebuff/cli`). Bun bundles them as two independent modules with two
+`projectRoot` variables. The entry's `setProjectRoot(cwd)` filled one copy;
+the logger, the SDK client and the trace writer read the other, which stayed
+`undefined`, so the first `getCodebuffClient()` threw
+`Project root not set` — sign-in, the model catalog and the host all looked
+fine, and the chat showed nothing.
+
+`freebuff_cli/patch-project-root.mjs` runs in `build.sh` (on the pinned source)
+and mirrors the root on `globalThis`, so either copy publishes it and either
+copy can read it. It fails the build loudly if upstream's text no longer
+matches, instead of silently shipping the two-copies bug again.
+
+### Debug console (Settings → Freebuff)
+
+The console exists so the phone itself can answer "why did the turn fail":
+
+- **Checks** — packages and their stamps, Node version, workspace, host,
+  sign-in, catalog, the CLI's own probe, one tiny turn.
+- **CLI doctor** — `headless.js doctor --cwd …`, which reports the project
+  root the CLI selected, whether its engine copy can read it
+  (`projectRootShared`, `engineSeesRoot`), the credentials directory and the
+  account's live session.
+- **Host environment and log** — `/v1/debug/env` and `/v1/debug/log`: every CLI
+  spawn, stderr line, session refusal and run failure with its stack.
+- **App activity** — every turn event, approval and error this app saw.
+
+"Copy all" puts the whole report on the clipboard for a bug report.
+
 ## What runs where
 
 - **Freebuff CLI** (`freebuff_cli/`): upstream's Apache-2.0 source at a pinned
@@ -76,16 +108,20 @@ FREEBUFF_CLI_COMMIT=ce0f936 freebuff_cli/build.sh
 ```
 
 What it does: clones `CodebuffAI/freebuff` at the pinned commit, copies
-`freebuff_cli/headless.ts` to `cli/src/antigem/headless.ts`, `bun install
---frozen-lockfile`, regenerates the bundled agent definitions, then
-`bun build --target=node` with the same `NEXT_PUBLIC_*` defines the official
-release build uses.
+`freebuff_cli/headless.ts` to `cli/src/antigem/headless.ts`, applies
+`freebuff_cli/patch-project-root.mjs` (the shared project root, above),
+`bun install --frozen-lockfile`, regenerates the bundled agent definitions,
+then `bun build --target=node` with the same `NEXT_PUBLIC_*` defines the
+official release build uses.
 
 Try the built CLI by hand (it needs no account for `status`/`login`):
 
 ```bash
 mkdir -p /tmp/fbcli && unzip -o app/src/main/assets/freebuff_cli.zip -d /tmp/fbcli
 node /tmp/fbcli/headless.js status     # {"type":"antigem_status","signedIn":false,...}
+node /tmp/fbcli/headless.js doctor --cwd /tmp
+# {"type":"antigem_doctor","projectRoot":"/tmp","projectRootShared":true,
+#  "engineSeesRoot":true,...}  ← both must be true, or the root is not shared
 node /tmp/fbcli/headless.js login      # prints the freebuff.com login URL, then polls
 ```
 
@@ -94,7 +130,7 @@ node /tmp/fbcli/headless.js login      # prints the freebuff.com login URL, then
 ```bash
 cd freebuff_host
 npm ci                       # @codebuff/sdk for the key-based path, plus the tests
-npm test                     # 20 tests
+npm test                     # 23 tests
 
 node src/index.mjs --port 8765 --token "$(openssl rand -hex 24)" \
   --workspace /path/to/projects \

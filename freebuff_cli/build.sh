@@ -24,6 +24,13 @@ git -C "$WORK/src" checkout --quiet "$COMMIT"
 mkdir -p "$WORK/src/cli/src/antigem"
 cp "$ROOT/freebuff_cli/headless.ts" "$WORK/src/cli/src/antigem/headless.ts"
 
+# The bundle contains cli/src/project-files.ts twice (the entry reaches it by
+# relative path, the workspace package path reaches it again). Without this,
+# the entry sets one copy's root while the logger and SDK read the other and
+# throw "Project root not set" before the first turn starts.
+echo "Patching the shared project root…"
+bun "$ROOT/freebuff_cli/patch-project-root.mjs" "$WORK/src/cli/src/project-files.ts"
+
 cd "$WORK/src"
 echo "Installing the CLI's workspace…"
 bun install --frozen-lockfile

@@ -80,6 +80,7 @@ fun FreebuffSettingsScreen(backend: FreebuffChatBackend, modifier: Modifier = Mo
     var selfTestSteps by remember { mutableStateOf<List<ai.antigem.data.agent.freebuff.FreebuffChatBackend.FreebuffSelfTestStep>>(emptyList()) }
     var selfTestLog by remember { mutableStateOf<String?>(null) }
     var selfTestBusy by remember { mutableStateOf(false) }
+    var showDebug by remember { mutableStateOf(false) }
     val clipboard = androidx.compose.ui.platform.LocalClipboardManager.current
 
     // While a browser sign-in is open, ask the CLI how it went.
@@ -316,11 +317,14 @@ fun FreebuffSettingsScreen(backend: FreebuffChatBackend, modifier: Modifier = Mo
             Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text("Self-test", fontWeight = FontWeight.Bold, fontSize = 14.sp)
                 Text(
-                    "Runs five checks on this phone: the CLI package, Node.js, the host, the sign-in and one tiny turn. " +
-                        "Use it after installing or signing in to confirm everything works.",
+                    "Checks the runtime packages, Node.js, the workspace, the host, the sign-in, the model catalog, " +
+                        "the CLI's own project-root probe and one tiny turn. Use it after installing or signing in.",
                     fontSize = 12.sp
                 )
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    TextButton(
+                        onClick = { showDebug = true }
+                    ) { Text("Open debug console") }
                     TextButton(
                         enabled = !selfTestBusy && !installState.busy,
                         onClick = {
@@ -374,5 +378,9 @@ fun FreebuffSettingsScreen(backend: FreebuffChatBackend, modifier: Modifier = Mo
             fontSize = 11.5.sp
         )
         Spacer(Modifier.height(4.dp))
+    }
+
+    if (showDebug) {
+        FreebuffDebugDialog(backend = backend, onClose = { showDebug = false })
     }
 }

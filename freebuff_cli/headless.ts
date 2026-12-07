@@ -29,11 +29,16 @@ import { randomUUID } from 'node:crypto'
 
 import { LOGIN_WEBSITE_URL } from '../login/constants'
 import { generateLoginUrl, pollLoginStatus } from '../login/login-flow'
-import { setProjectRoot } from '../project-files'
+import {
+  getProjectRoot,
+  setProjectRoot,
+  tryGetProjectRoot,
+} from '../project-files'
 import { getFreebuffModelDirectory } from '../state/freebuff-catalog-store'
 import { useFreebuffModelStore } from '../state/freebuff-model-store'
 import {
   getAuthTokenDetails,
+  getConfigDir,
   getUserCredentials,
   loadStoredAuthToken,
   logoutUser,
@@ -58,7 +63,7 @@ import type { User } from '../utils/auth'
 import type { PrintModeEvent } from '@codebuff/common/types/print-mode'
 import type { RunState } from '@codebuff/sdk'
 
-const VERSION = 'antigem-3'
+const VERSION = 'antigem-4'
 
 type Json = Record<string, unknown>
 
@@ -66,13 +71,18 @@ function emit(payload: Json): void {
   process.stdout.write(JSON.stringify(payload) + '\n')
 }
 
-function emitError(message: string, code = 'error'): void {
-  emit({ type: 'antigem_error', code, message })
+function emitError(message: string, code = 'error', detail?: string): void {
+  emit({ type: 'antigem_error', code, message, detail: detail ?? null })
 }
 
-function fail(message: string, code = 'error'): never {
-  emitError(message, code)
+function fail(message: string, code = 'error', detail?: string): never {
+  emitError(message, code, detail)
   process.exit(1)
+}
+
+function stackOf(error: unknown): string {
+  if (error instanceof Error) return error.stack || error.message
+  return String(error)
 }
 
 function parseArgs(argv: string[]): {
@@ -184,8 +194,108 @@ async function commandStatus(): Promise<void> {
     signedIn: Boolean(token),
     tokenSource: source,
     user: user ? publicUser(user) : null,
-    configDir: logger ? undefined : undefined,
+    configDir: getConfigDir(),
+    projectRoot: tryGetProjectRoot() ?? null,
   })
+  process.exit(0)
+}
+
+/**
+ * A one-shot environment probe for the app's debug console.
+ *
+ * It answers the questions a failed turn leaves open: which directory the CLI
+ * considered the project root, whether the module copies share it, which node
+ * and CLI are running, where the credentials live, what the account's live
+ * session is and whether the model catalog loaded. Nothing here starts a run.
+ */
+async function commandDoctor(flags: Record<string, string>): Promise<void> {
+  const dir = flags.cwd || process.cwd()
+  let rootError: string | null = null
+  try {
+    setProjectRoot(dir)
+  } catch (error) {
+    rootError = error instanceof Error ? error.message : String(error)
+  }
+  const root = tryGetProjectRoot() ?? null
+  const shared = (globalThis as any).__antigemProjectRoot ?? null
+
+  const report: Json = {
+    type: 'antigem_doctor',
+    version: VERSION,
+    node: process.version,
+    platform: `${process.platform}/${process.arch}`,
+    cwd: process.cwd(),
+    projectRoot: root,
+    // False when the bundle holds two project-files modules and only one was
+    // told about the root: that is the "Project root not set" failure.
+    projectRootShared: root !== null && shared === root,
+    projectRootError: rootError,
+    configDir: getConfigDir(),
+    freebuffMode: process.env.FREEBUFF_MODE ?? null,
+    cwdExists: fs.existsSync(dir),
+    agentsOk: false,
+    agentsError: null,
+    // The engine (logger, SDK client) is the module copy that used to read an
+    // unset project root; creating the client is the same preflight a turn
+    // runs, so this is the end-to-end proof.
+    engineSeesRoot: null as boolean | null,
+    engineError: null as string | null,
+    signedIn: false,
+    email: null,
+    tokenSource: null,
+    catalog: null,
+    session: null,
+  }
+
+  try {
+    loadAgentDefinitions()
+    report.agentsOk = true
+  } catch (error) {
+    report.agentsError = error instanceof Error ? error.message : String(error)
+  }
+
+  await loadStoredAuthToken()
+  const { token, source } = getAuthTokenDetails()
+  const user = getUserCredentials()
+  report.signedIn = Boolean(token)
+  report.email = user?.email ?? null
+  report.tokenSource = source ?? null
+  if (!token) {
+    emit(report)
+    process.exit(0)
+  }
+
+  // The client a turn builds before it runs. Unpatched bundles throw "Project
+  // root not set" right here, which is exactly what the console must show.
+  try {
+    const engine = await getCodebuffClient()
+    report.engineSeesRoot = Boolean(engine)
+    if (!engine) report.engineError = 'the engine client could not be created'
+  } catch (error) {
+    report.engineSeesRoot = false
+    report.engineError = error instanceof Error ? error.message : String(error)
+  }
+
+  try {
+    await loadCatalog(token)
+    const catalog = getFreebuffModelDirectory()
+    report.catalog = {
+      loaded: Boolean(catalog.catalog),
+      models: catalog.pickerModels(null, false).length,
+      recommended: catalog.recommendedModelId(null),
+    }
+  } catch (error) {
+    report.catalog = { error: error instanceof Error ? error.message : String(error) }
+  }
+
+  try {
+    const live = await callFreebuffSession('GET', token, {})
+    report.session = live as unknown as Json
+  } catch (error) {
+    report.session = { error: error instanceof Error ? error.message : String(error) }
+  }
+
+  emit(report)
   process.exit(0)
 }
 
@@ -227,7 +337,16 @@ type RunOptions = {
 
 async function commandRun(flags: Record<string, string>): Promise<void> {
   const cwd = flags.cwd || process.cwd()
-  setProjectRoot(cwd)
+  // The sponsored-project marker is written best effort: a workspace the app
+  // cannot write to must not stop the turn, and the root above it is what the
+  // engine needs.
+  try {
+    setProjectRoot(cwd)
+  } catch (error) {
+    process.stderr.write(
+      `[antigem] could not finish selecting the project root: ${stackOf(error)}\n`,
+    )
+  }
   process.chdir(cwd)
 
   const prompt = flags['prompt-file']
@@ -373,6 +492,7 @@ async function commandRun(flags: Record<string, string>): Promise<void> {
   emit({
     type: 'antigem_ready',
     version: VERSION,
+    projectRoot: getProjectRoot(),
     session: {
       instanceId,
       model: session.model ?? selection,
@@ -381,7 +501,19 @@ async function commandRun(flags: Record<string, string>): Promise<void> {
     },
   })
 
-  const client = await getCodebuffClient()
+  let client: Awaited<ReturnType<typeof getCodebuffClient>> = null
+  try {
+    client = await getCodebuffClient()
+  } catch (error) {
+    // The engine reads the project root through a second copy of the CLI's own
+    // module; an unset root used to surface here as a bare "Project root not
+    // set", with no hint of the fix.
+    fail(
+      error instanceof Error ? error.message : String(error),
+      'engine_failed',
+      stackOf(error),
+    )
+  }
   if (!client) fail('Could not create the Freebuff client.', 'client_failed')
 
   const previousRun = saved?.runState ?? null
@@ -427,7 +559,7 @@ async function commandRun(flags: Record<string, string>): Promise<void> {
       message: output?.type === 'error' ? output.message : undefined,
     })
   } catch (error) {
-    fail(error instanceof Error ? error.message : String(error), 'run_failed')
+    fail(error instanceof Error ? error.message : String(error), 'run_failed', stackOf(error))
   }
 
   process.exit(0)
@@ -471,6 +603,8 @@ async function main(): Promise<void> {
       return commandStatus()
     case 'models':
       return commandModels()
+    case 'doctor':
+      return commandDoctor(flags)
     case 'run':
       return commandRun(flags)
     case '--version':
@@ -479,12 +613,12 @@ async function main(): Promise<void> {
       process.exit(0)
     default:
       fail(
-        `Unknown command "${command}". Expected login, logout, status, models or run.`,
+        `Unknown command "${command}". Expected login, logout, status, models, doctor or run.`,
         'bad_command',
       )
   }
 }
 
 void main().catch((error: unknown) => {
-  fail(error instanceof Error ? error.message : String(error), 'unhandled')
+  fail(error instanceof Error ? error.message : String(error), 'unhandled', stackOf(error))
 })

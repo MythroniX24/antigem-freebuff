@@ -150,6 +150,40 @@ class FreebuffClient(private val bridge: AgyBridgeService = AgyBridgeService.ins
         return FreebuffCatalog(source = source, supportsSelection = supportsSelection, models = rows)
     }
 
+    /**
+     * Everything the debug console needs from the runtime in one round trip:
+     * the host environment, the installed CLI's own probe and the recent
+     * activity log. Each part fails on its own, so one broken route still
+     * leaves the rest visible.
+     */
+    suspend fun debugReport(workspace: String): FreebuffDebugReport = withContext(Dispatchers.IO) {
+        var error: String? = null
+
+        val env = runCatching {
+            json.parseToJsonElement(execute(Request.Builder().url(url("/v1/debug/env")).get().build())).jsonObject
+        }.onFailure { error = "env: ${it.message}" }.getOrNull()
+
+        val doctorUrl = url("/v1/debug/doctor") +
+            if (workspace.isNotBlank()) "?cwd=" + enc(workspace) else ""
+        val doctor = runCatching {
+            json.parseToJsonElement(execute(Request.Builder().url(doctorUrl).get().build())).jsonObject
+        }.onFailure { error = helperJoin(error, "doctor: ${it.message}") }.getOrNull()
+
+        val log = runCatching {
+            val text = execute(Request.Builder().url(url("/v1/debug/log?limit=400")).get().build())
+            val entries = json.parseToJsonElement(text).jsonObject["entries"] as? kotlinx.serialization.json.JsonArray
+            entries.orEmpty().mapNotNull { element ->
+                val o = element as? JsonObject ?: return@mapNotNull null
+                listOfNotNull(o.string("at"), o.string("tag"), o.string("message")).joinToString(" ")
+            }
+        }.onFailure { error = helperJoin(error, "log: ${it.message}") }.getOrDefault(emptyList())
+
+        FreebuffDebugReport(env = env, doctor = doctor, hostLog = log, error = error)
+    }
+
+    private fun helperJoin(existing: String?, addition: String): String =
+        listOfNotNull(existing, addition).joinToString("; ")
+
     /** Cancels the turn running in [sessionId]. */
     suspend fun cancel(sessionId: String): Boolean = runCatching {
         execute(post("/v1/runs/${enc(sessionId)}/cancel", buildJsonObject { }))
@@ -290,6 +324,14 @@ data class FreebuffLogin(
     val url: String? = null,
     val email: String? = null,
     val name: String? = null,
+    val error: String? = null
+)
+
+/** The raw material of the debug console: host environment, CLI probe, host log. */
+data class FreebuffDebugReport(
+    val env: JsonObject? = null,
+    val doctor: JsonObject? = null,
+    val hostLog: List<String> = emptyList(),
     val error: String? = null
 )
 

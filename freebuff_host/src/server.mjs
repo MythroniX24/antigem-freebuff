@@ -16,6 +16,9 @@
  *   POST /v1/approvals/:id        {decision:"allow"|"deny"}
  *   GET  /v1/sessions
  *   DELETE /v1/sessions/:id
+ *   GET  /v1/debug/env            the host's own environment (debug console)
+ *   GET  /v1/debug/log?limit=     recent CLI spawns, stderr, refusals, failures
+ *   GET  /v1/debug/doctor?cwd=    the installed CLI's own project-root/session probe
  *
  * A run and the model catalog do not need an API key: when none is supplied
  * the host drives the installed Freebuff CLI, which signs in through the
@@ -67,7 +70,22 @@ export function createServer(options) {
   } = options
   if (!token) throw new Error('A host token is required')
 
-  const cli = createCli({ dir: cliDir, node: cliNode || process.execPath, stateDir })
+  /**
+   * The activity log the app's debug console reads: every CLI spawn, every
+   * stderr line, every session refusal and every failed run with its stack.
+   * Bounded, in memory only, and never persisted.
+   */
+  const debugEntries = []
+  function record(tag, message) {
+    debugEntries.push({
+      at: new Date().toISOString(),
+      tag,
+      message: String(message ?? '').slice(0, 4000),
+    })
+    if (debugEntries.length > 600) debugEntries.splice(0, debugEntries.length - 600)
+  }
+
+  const cli = createCli({ dir: cliDir, node: cliNode || process.execPath, stateDir, record })
   const sessions = new SessionStore(stateDir)
   const approvals = new Approvals()
   /** @type {Map<string, {controller: AbortController, approvals: Approvals}>} */
@@ -89,6 +107,9 @@ export function createServer(options) {
   async function handle(req, res) {
     const url = new URL(req.url ?? '/', 'http://127.0.0.1')
     const route = url.pathname
+    if (route !== '/health' && !route.startsWith('/v1/debug/log')) {
+      record('http', `${req.method} ${route}`)
+    }
 
     if (route === '/health' && req.method === 'GET') {
       return sendJson(res, 200, {
@@ -100,6 +121,52 @@ export function createServer(options) {
 
     if (!authorized(req, token)) {
       return sendJson(res, 401, { error: 'Unauthorized.', code: 'unauthorized' })
+    }
+
+    // ---- debug console: environment, activity log, and the CLI's own probe ----
+
+    if (route === '/v1/debug/env' && req.method === 'GET') {
+      return sendJson(res, 200, {
+        hostVersion: HOST_VERSION,
+        node: process.version,
+        platform: `${process.platform}/${process.arch}`,
+        cwd: process.cwd(),
+        stateDir,
+        workspaceRoots,
+        cliDir,
+        cliInstalled: cli.available(),
+        cliNode: cliNode || process.execPath,
+        env: {
+          FREEBUFF_CONFIG_DIR: process.env.FREEBUFF_CONFIG_DIR ?? null,
+          FREEBUFF_MODE: process.env.FREEBUFF_MODE ?? null,
+          HOME: process.env.HOME ?? null,
+        },
+      })
+    }
+
+    if (route === '/v1/debug/log' && req.method === 'GET') {
+      const limit = Number(url.searchParams.get('limit')) || 300
+      return sendJson(res, 200, { entries: debugEntries.slice(-limit) })
+    }
+
+    if (route === '/v1/debug/doctor' && req.method === 'GET') {
+      const wanted = url.searchParams.get('cwd') || workspaceRoots[0] || ''
+      let cwd = ''
+      try {
+        cwd = resolveWorkspace(wanted, workspaceRoots)
+      } catch (error) {
+        record('debug.doctor', `workspace rejected: ${error instanceof Error ? error.message : error}`)
+      }
+      record('debug.doctor', `probe in ${cwd || '(no workspace)'}`)
+      try {
+        return sendJson(res, 200, { ...(await cli.doctor(cwd || undefined)), workspace: cwd || null })
+      } catch (error) {
+        return sendJson(res, 200, {
+          type: 'antigem_doctor',
+          workspace: cwd || null,
+          error: error instanceof Error ? error.message : String(error),
+        })
+      }
     }
 
     if (route === '/v1/auth/status' && req.method === 'GET') {
@@ -223,6 +290,10 @@ export function createServer(options) {
       connection: 'keep-alive',
       'x-accel-buffering': 'no',
     })
+    record(
+      'run.request',
+      JSON.stringify({ sessionId, cwd, model: model ?? null, effort: costMode ?? null, cliTurn }),
+    )
     writeEvent(res, 'run_started', { sessionId, agent, model: model ?? null, cwd })
 
     if (cliTurn) {
@@ -247,9 +318,14 @@ export function createServer(options) {
         if (controller.signal.aborted) {
           writeEvent(res, 'run_finished', { cancelled: true, output: null })
         } else {
+          record(
+            'run.error',
+            error instanceof Error ? `${error.message}\n${error.stack ?? ''}` : String(error),
+          )
           writeEvent(res, 'run_error', {
             message: error instanceof Error ? error.message : String(error),
             code: error instanceof HostError ? error.code : 'run_failed',
+            detail: error instanceof Error ? error.stack ?? null : null,
           })
         }
       } finally {
